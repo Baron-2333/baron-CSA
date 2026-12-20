@@ -1,0 +1,17 @@
+/build/
+/.gradle/
+/.cache/
+/.tmp/
+/.idea/
+/.vscode/
+/run/
+/saves/
+/logs/
+/config/
+/local.properties
+/.env
+/.env.*
+*.jar
+*.class
+*.log
+*.iml

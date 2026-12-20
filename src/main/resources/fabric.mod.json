@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "b23_csa",
+  "version": "0.1.0-dev.1",
+  "name": "B23-CSA",
+  "description": "Client-side item categorization and warehouse inventory for Minecraft.",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["b23.csa.client.CsaClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "26.3",
+    "java": ">=25"
+  }
+}
