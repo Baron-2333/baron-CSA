@@ -71,7 +71,8 @@ def main():
         test_cp = os.pathsep.join(map(str, [main_classes, tests]))
         for test, directory in (("storage.BindingStoreTest", "storage"), ("client.BindingPanelTest", "panel"),
                                 ("storage.WarehouseRegionTest", "regions"), ("client.RegionSelectionTest", "selection"),
-                                ("client.L10nTest", "l10n")):
+                                ("client.L10nTest", "l10n"), ("storage.CatalogStoreTest", "catalog"),
+                                ("client.ItemIndexTest", "itemindex")):
             run("java", jvm_tmp, "-cp", test_cp, "b23.csa." + test, work / directory)
 
         target = run("javap", "-s", "-classpath", game, "net.minecraft.client.KeyboardHandler",

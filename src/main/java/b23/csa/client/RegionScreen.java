@@ -1,7 +1,9 @@
 package b23.csa.client;
 
+import b23.csa.storage.CatalogStore;
 import b23.csa.storage.WarehouseRegion;
 import b23.csa.storage.WarehouseRegions;
+import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -9,11 +11,13 @@ import java.util.function.Consumer;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.network.chat.Component;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
 
 final class RegionScreen extends Screen {
     private final WarehouseRegions store;
+    private final CatalogStore catalog;
     private final BooleanSupplier valid;
     private final Consumer<String> start;
     private final Runnable back;
@@ -25,10 +29,11 @@ final class RegionScreen extends Screen {
     private int page, rows, left, top, inner, footer;
     private Button previous, next, nextStep;
 
-    RegionScreen(WarehouseRegions store, BooleanSupplier valid, Consumer<String> start, Runnable back,
-                 Component status, int statusColor) {
+    RegionScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, Consumer<String> start,
+                 Runnable back, Component status, int statusColor) {
         super(Ui.tr("region.title"));
         this.store = store;
+        this.catalog = catalog;
         this.valid = valid;
         this.start = start;
         this.back = back;
@@ -120,6 +125,29 @@ final class RegionScreen extends Screen {
     @Override public void onClose() { if (valid.getAsBoolean()) back.run(); else minecraft.gui.setScreen(null); }
 
     @Override
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (super.mouseClicked(event, doubleClick)) return true;
+        if (naming || event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
+        int first = page * rows;
+        for (int i = 0; i < rows && first + i < entries.size(); i++) {
+            int y = top + 70 + i * 22;
+            if (event.x() >= left && event.x() < left + inner && event.y() >= y && event.y() < y + 20) {
+                openCategories(entries.get(first + i));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void openCategories(WarehouseRegions.Entry entry) {
+        if (!valid.getAsBoolean()) return;
+        minecraft.gui.setScreen(new RegionCategoriesScreen(catalog, entry.name(), valid,
+                () -> minecraft.gui.setScreen(new RegionScreen(store, catalog, valid, start, back,
+                        Component.empty(), RegionFlow.STATUS_COLOR)),
+                Component.empty(), RegionFlow.STATUS_COLOR));
+    }
+
+    @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(left - 8, top, left + inner + 8, footer + 26, 0xEE18212B);
         graphics.fill(left - 8, top, left + inner + 8, top + 2, 0xFF62BF94);
@@ -127,6 +155,11 @@ final class RegionScreen extends Screen {
         if (naming) {
             line(graphics, status.getString(), top + 116, statusColor);
         } else {
+            int createWidth = Math.min(152, inner);
+            if (inner >= 330) {
+                graphics.text(font, font.plainSubstrByWidth(Ui.text("region.list_hint"), inner - createWidth - 8),
+                        left + createWidth + 8, top + 44, 0xFF7F93A6);
+            }
             String summary = status.getString();
             line(graphics, summary.isEmpty() ? Ui.text("region.count", entries.size()) : summary, top + 56, statusColor);
             int start = page * rows;

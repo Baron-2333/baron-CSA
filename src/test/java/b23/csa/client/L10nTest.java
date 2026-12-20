@@ -9,8 +9,8 @@ public final class L10nTest {
         Set<String> keys = L10n.keys();
         check(!keys.isEmpty(), "Keys present");
         for (String key : keys) {
-            String zh = L10n.get("zh_cn", key, "x", 1);
-            String en = L10n.get("en_us", key, "x", 1);
+            String zh = L10n.get("zh_cn", key, "x", 1, "y", 2);
+            String en = L10n.get("en_us", key, "x", 1, "y", 2);
             check(!zh.isBlank() && !en.isBlank(), "Non-empty: " + key);
             if (!key.equals("warehouse.page")) check(!zh.equals(en), "Distinct translation: " + key);
         }

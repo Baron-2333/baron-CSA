@@ -1,5 +1,6 @@
 package b23.csa.client;
 
+import b23.csa.storage.CatalogStore;
 import b23.csa.storage.WarehouseRegion;
 import b23.csa.storage.WarehouseRegions;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -21,8 +22,8 @@ public final class RegionFlow {
     public static final int SUCCESS_COLOR = 0xFFA5E5BE;
     public static final int ERROR_COLOR = 0xFFFFA5A5;
 
-    private record Session(IntegratedServer server, ClientLevel level, WarehouseRegions store, RegionSelection draft,
-                           String name) {
+    private record Session(IntegratedServer server, ClientLevel level, WarehouseRegions store, CatalogStore catalog,
+                           RegionSelection draft, String name) {
         boolean valid(Minecraft client) {
             return client.getSingleplayerServer() == server && !server.isPublished()
                     && client.level == level && client.player != null;
@@ -38,8 +39,9 @@ public final class RegionFlow {
         var server = client.getSingleplayerServer();
         var level = client.level;
         if (server == null || server.isPublished() || level == null || client.player == null) return;
-        var session = new Session(server, level, new WarehouseRegions(server.getWorldPath(LevelResource.ROOT)), null, "");
-        client.gui.setScreen(new RegionScreen(session.store(), () -> session.valid(client),
+        var session = new Session(server, level, new WarehouseRegions(server.getWorldPath(LevelResource.ROOT)),
+                new CatalogStore(server.getWorldPath(LevelResource.ROOT)), null, "");
+        client.gui.setScreen(new RegionScreen(session.store(), session.catalog(), () -> session.valid(client),
                 name -> begin(client, fresh(session, name)), () -> client.gui.setScreen(parent),
                 Component.empty(), STATUS_COLOR));
     }
@@ -113,7 +115,7 @@ public final class RegionFlow {
             status = Ui.tr("region.write_error");
             color = ERROR_COLOR;
         }
-        client.gui.setScreen(new RegionScreen(session.store(), () -> session.valid(client),
+        client.gui.setScreen(new RegionScreen(session.store(), session.catalog(), () -> session.valid(client),
                 next -> begin(client, fresh(session, next)), () -> client.gui.setScreen(null), status, color));
     }
 
@@ -141,7 +143,7 @@ public final class RegionFlow {
     }
 
     private static Session fresh(Session session, String name) {
-        return new Session(session.server(), session.level(), session.store(),
+        return new Session(session.server(), session.level(), session.store(), session.catalog(),
                 new RegionSelection(session.level().dimension().identifier().toString()), name);
     }
 
