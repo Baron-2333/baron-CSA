@@ -2,6 +2,8 @@ package b23.csa.client;
 
 import b23.csa.storage.WarehouseRegion;
 import b23.csa.storage.WarehouseRegions;
+import com.mojang.blaze3d.platform.InputConstants;
+import java.io.IOException;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.extract.LevelExtractor;
@@ -15,7 +17,12 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 
 public final class RegionFlow {
-    private record Session(IntegratedServer server, ClientLevel level, WarehouseRegions store, RegionSelection draft) {
+    public static final int STATUS_COLOR = 0xFFB9C9D8;
+    public static final int SUCCESS_COLOR = 0xFFA5E5BE;
+    public static final int ERROR_COLOR = 0xFFFFA5A5;
+
+    private record Session(IntegratedServer server, ClientLevel level, WarehouseRegions store, RegionSelection draft,
+                           String name) {
         boolean valid(Minecraft client) {
             return client.getSingleplayerServer() == server && !server.isPublished()
                     && client.level == level && client.player != null;
@@ -31,21 +38,22 @@ public final class RegionFlow {
         var server = client.getSingleplayerServer();
         var level = client.level;
         if (server == null || server.isPublished() || level == null || client.player == null) return;
-        var session = new Session(server, level, new WarehouseRegions(server.getWorldPath(LevelResource.ROOT)),
-                new RegionSelection(level.dimension().identifier().toString()));
-        client.gui.setScreen(new RegionScreen(session.store(), null, () -> session.valid(client),
-                () -> begin(client, fresh(session)), () -> client.gui.setScreen(parent)));
+        var session = new Session(server, level, new WarehouseRegions(server.getWorldPath(LevelResource.ROOT)), null, "");
+        client.gui.setScreen(new RegionScreen(session.store(), () -> session.valid(client),
+                name -> begin(client, fresh(session, name)), () -> client.gui.setScreen(parent),
+                Component.empty(), STATUS_COLOR));
     }
 
     private static void begin(Minecraft client, Session session) {
         if (!session.valid(client)) return;
         client.gui.setScreen(null);
         active = session;
-        hint(client, "first");
+        hint(client, "region.hint_first");
     }
 
     public static boolean plainModifiers(int modifiers) { return RegionSelection.plainModifiers(modifiers); }
 
+    /** Handles F8 while a region selection is active. */
     public static boolean handle(Minecraft client, boolean escape) {
         Session session = active;
         if (session == null) return false;
@@ -55,18 +63,58 @@ public final class RegionFlow {
         }
         if (escape) {
             active = null;
-            hint(client, "cancelled");
-        } else if (session.draft().completed() != null) {
-            active = null;
-            client.gui.hud.setOverlayMessage(Component.empty(), false);
-            client.gui.setScreen(new RegionScreen(session.store(), session.draft().completed(),
-                    () -> session.valid(client), () -> begin(client, fresh(session)), () -> client.gui.setScreen(null)));
-        } else if (!session.draft().pick(target(client, session.level()))) {
-            hint(client, "no_block");
+            client.gui.hud.setOverlayMessage(Ui.tr("region.cancelled"), false);
         } else {
-            hint(client, session.draft().completed() == null ? "second" : "preview_ready");
+            pick(client, session);
         }
         return true;
+    }
+
+    /** Handles left/right mouse presses during a region selection; true means the click is consumed. */
+    public static boolean handleClick(Minecraft client, int button, int action) {
+        Session session = active;
+        if (session == null) return false;
+        if (!session.valid(client) || client.gui.screen() != null || client.gui.overlay() != null) {
+            active = null;
+            return false;
+        }
+        if (button != InputConstants.MOUSE_BUTTON_LEFT && button != InputConstants.MOUSE_BUTTON_RIGHT) return false;
+        if (action == InputConstants.PRESS) pick(client, session);
+        return true;
+    }
+
+    private static void pick(Minecraft client, Session session) {
+        var point = target(client, session.level());
+        if (point == null || !session.draft().pick(point)) {
+            hint(client, "region.no_block");
+        } else if (session.draft().completed() != null) {
+            complete(client, session);
+        } else {
+            hint(client, "region.hint_second");
+        }
+    }
+
+    private static void complete(Minecraft client, Session session) {
+        active = null;
+        client.gui.hud.setOverlayMessage(Component.empty(), false);
+        String name = session.name().strip();
+        Component status;
+        int color;
+        try {
+            if (session.store().create(name, session.draft().completed())) {
+                status = Ui.tr("region.saved", name);
+                color = SUCCESS_COLOR;
+            } else {
+                status = Ui.tr("region.duplicate");
+                color = ERROR_COLOR;
+            }
+        } catch (IOException failure) {
+            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not save warehouse region", failure);
+            status = Ui.tr("region.write_error");
+            color = ERROR_COLOR;
+        }
+        client.gui.setScreen(new RegionScreen(session.store(), () -> session.valid(client),
+                next -> begin(client, fresh(session, next)), () -> client.gui.setScreen(null), status, color));
     }
 
     public static void clearIfInterrupted(Minecraft client) {
@@ -86,16 +134,15 @@ public final class RegionFlow {
                 preview.maxX() + 1.0, preview.maxY() + 1.0, preview.maxZ() + 1.0);
         var collection = extractor.collectPerFrameMainThreadGizmos();
         try {
-            int color = session.draft().completed() == null ? 0xFFFFC45C : 0xFF66E2AA;
-            Gizmos.cuboid(bounds.inflate(0.002), GizmoStyle.stroke(color, 2.0f), true).setAlwaysOnTop();
+            Gizmos.cuboid(bounds.inflate(0.002), GizmoStyle.stroke(0xFFFFC45C, 2.0f), true).setAlwaysOnTop();
         } finally {
             collection.close();
         }
     }
 
-    private static Session fresh(Session session) {
+    private static Session fresh(Session session, String name) {
         return new Session(session.server(), session.level(), session.store(),
-                new RegionSelection(session.level().dimension().identifier().toString()));
+                new RegionSelection(session.level().dimension().identifier().toString()), name);
     }
 
     private static WarehouseRegion.Point target(Minecraft client, ClientLevel level) {
@@ -106,8 +153,9 @@ public final class RegionFlow {
     }
 
     private static void hint(Minecraft client, String key) {
-        lastHint = key.equals("no_block") ? (active.draft().hasFirst() ? "second" : "first") : key;
-        refresh = key.equals("no_block") ? 35 : 40;
-        client.gui.hud.setOverlayMessage(Component.translatable("b23_csa.region." + key), false);
+        lastHint = key.equals("region.no_block")
+                ? (active.draft().hasFirst() ? "region.hint_second" : "region.hint_first") : key;
+        refresh = key.equals("region.no_block") ? 35 : 40;
+        client.gui.hud.setOverlayMessage(Ui.tr(key), false);
     }
 }

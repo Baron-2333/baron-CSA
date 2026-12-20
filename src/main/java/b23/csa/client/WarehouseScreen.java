@@ -159,6 +159,6 @@ final class WarehouseScreen extends Screen {
     }
 
     private static Component label(String key, Object... values) {
-        return Component.translatable("b23_csa.warehouse." + key, values);
+        return Ui.tr("warehouse." + key, values);
     }
 }

@@ -70,7 +70,8 @@ def main():
             *sorted((ROOT / "src/test/java").rglob("*.java")))
         test_cp = os.pathsep.join(map(str, [main_classes, tests]))
         for test, directory in (("storage.BindingStoreTest", "storage"), ("client.BindingPanelTest", "panel"),
-                                ("storage.WarehouseRegionTest", "regions"), ("client.RegionSelectionTest", "selection")):
+                                ("storage.WarehouseRegionTest", "regions"), ("client.RegionSelectionTest", "selection"),
+                                ("client.L10nTest", "l10n")):
             run("java", jvm_tmp, "-cp", test_cp, "b23.csa." + test, work / directory)
 
         target = run("javap", "-s", "-classpath", game, "net.minecraft.client.KeyboardHandler",
@@ -78,6 +79,11 @@ def main():
         if not re.search(r"keyPress\(long, int, net\.minecraft\.client\.input\.KeyEvent\);\s+descriptor: "
                          r"\(JILnet/minecraft/client/input/KeyEvent;\)V", target):
             raise RuntimeError("Missing 26.3 keyboard injection target")
+        mouse = run("javap", "-s", "-classpath", game, "net.minecraft.client.MouseHandler",
+                    capture_output=True, text=True, encoding="utf-8").stdout
+        if not re.search(r"onButton\(long, net\.minecraft\.client\.input\.MouseButtonInfo, int\);\s+descriptor: "
+                         r"\(JLnet/minecraft/client/input/MouseButtonInfo;I\)V", mouse):
+            raise RuntimeError("Missing 26.3 mouse injection target")
         for owner, method in (("net.minecraft.client.renderer.extract.LevelExtractor", "extractGizmos"),
                               ("net.minecraft.client.Minecraft", "tick")):
             signatures = run("javap", "-s", "-p", "-classpath", game, owner,
@@ -98,18 +104,7 @@ def main():
             required_files = {entry.replace(".", "/") + ".class"}
             for client_mixin in mixin["client"]:
                 required_files.add((mixin["package"] + "." + client_mixin).replace(".", "/") + ".class")
-            for language in ("en_us", "zh_cn"):
-                strings = json.loads(archive.read(f"assets/b23_csa/lang/{language}.json"))
-                if set(strings) != {"b23_csa.warehouse." + key for key in (
-                    "title", "category", "hint", "bind", "list", "previous", "next", "close", "welcome",
-                    "no_target", "target", "changed", "saved", "count", "page", "write_error", "read_error",
-                    "read_after_save_error", "regions"
-                )} | {"b23_csa.region." + key for key in (
-                    "title", "name", "save", "reselect", "previous", "next", "back", "select", "duplicate",
-                    "write_error", "read_error", "saved", "count", "first", "second", "preview_ready", "no_block", "cancelled"
-                )}:
-                    raise RuntimeError(f"Incomplete translations: {language}")
-            if not required_files <= names or any(not name.startswith(("b23/", "assets/", "META-INF/"))
+            if not required_files <= names or any(not name.startswith(("b23/", "META-INF/"))
                    and name not in {"fabric.mod.json", mixin_file} for name in names) or any(
                     name.endswith("Test.class") or name.endswith(".jar") for name in names):
                 raise RuntimeError("Unexpected JAR contents")

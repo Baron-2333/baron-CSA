@@ -4,7 +4,8 @@
   "client": [
     "KeyboardHandlerMixin",
     "LevelExtractorMixin",
-    "MinecraftMixin"
+    "MinecraftMixin",
+    "MouseHandlerMixin"
   ],
   "injectors": {
     "defaultRequire": 1
