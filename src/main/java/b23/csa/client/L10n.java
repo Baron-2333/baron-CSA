@@ -42,7 +42,8 @@ final class L10n {
             Map.entry("region.hint_first", "Left- or right-click corner 1 · Esc cancel"),
             Map.entry("region.hint_second", "Left- or right-click corner 2 · creates the warehouse · Esc cancel"),
             Map.entry("region.no_block", "Aim at a loaded block to select it."),
-            Map.entry("region.cancelled", "Region selection cancelled."));
+            Map.entry("region.cancelled", "Region selection cancelled."),
+            Map.entry("keybind.open_panel", "Open B23-CSA panel"));
 
     private static final Map<String, String> ZH = Map.ofEntries(
             Map.entry("warehouse.title", "B23-CSA 仓库"),
@@ -80,7 +81,8 @@ final class L10n {
             Map.entry("region.hint_first", "左键或右键选择第一个角点 · Esc 取消"),
             Map.entry("region.hint_second", "左键或右键选择第二个角点 · 自动创建 · Esc 取消"),
             Map.entry("region.no_block", "请对准已加载的方块再选点。"),
-            Map.entry("region.cancelled", "已取消选区。"));
+            Map.entry("region.cancelled", "已取消选区。"),
+            Map.entry("keybind.open_panel", "打开 B23-CSA 面板"));
 
     private L10n() {}
 

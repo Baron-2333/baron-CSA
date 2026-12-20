@@ -2,16 +2,17 @@ package b23.csa.client;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 
 /** Text resolved against Minecraft's selected language. */
-final class Ui {
+public final class Ui {
     private Ui() {}
 
-    static String text(String key, Object... args) {
+    public static String text(String key, Object... args) {
         return L10n.get(locale(), key, args);
     }
 
-    static Component tr(String key, Object... args) {
+    public static MutableComponent tr(String key, Object... args) {
         return Component.literal(text(key, args));
     }
 

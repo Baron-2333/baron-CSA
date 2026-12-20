@@ -1,6 +1,9 @@
 package b23.csa.mixin;
 
+import b23.csa.client.GameBindings;
+import b23.csa.client.KeyBinds;
 import b23.csa.client.RegionFlow;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.input.MouseButtonInfo;
@@ -15,6 +18,15 @@ abstract class MouseHandlerMixin {
     private void b23csa$selectRegionCorners(long window, MouseButtonInfo button, int action, CallbackInfo callback) {
         Minecraft client = Minecraft.getInstance();
         if (window != 0 && window != client.getWindow().handle()) return;
-        if (RegionFlow.handleClick(client, button.button(), action)) callback.cancel();
+        if (RegionFlow.handleClick(client, button.button(), action)) {
+            callback.cancel();
+            return;
+        }
+        if (action == InputConstants.PRESS
+                && KeyBinds.openPanel().matches(InputConstants.Type.MOUSE.getOrCreate(button.button()))
+                && RegionFlow.plainModifiers(button.modifiers())
+                && GameBindings.open(client)) {
+            callback.cancel();
+        }
     }
 }

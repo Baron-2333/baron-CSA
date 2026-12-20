@@ -84,6 +84,10 @@ def main():
         if not re.search(r"onButton\(long, net\.minecraft\.client\.input\.MouseButtonInfo, int\);\s+descriptor: "
                          r"\(JLnet/minecraft/client/input/MouseButtonInfo;I\)V", mouse):
             raise RuntimeError("Missing 26.3 mouse injection target")
+        options = run("javap", "-s", "-classpath", game, "net.minecraft.client.Options",
+                      capture_output=True, text=True, encoding="utf-8").stdout
+        if not re.search(r"public void load\(\);\s+descriptor: \(\)V", options):
+            raise RuntimeError("Missing 26.3 key mapping load target")
         for owner, method in (("net.minecraft.client.renderer.extract.LevelExtractor", "extractGizmos"),
                               ("net.minecraft.client.Minecraft", "tick")):
             signatures = run("javap", "-s", "-p", "-classpath", game, owner,

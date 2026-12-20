@@ -2,10 +2,12 @@
   "required": true,
   "package": "b23.csa.mixin",
   "client": [
+    "KeyBindsListMixin",
     "KeyboardHandlerMixin",
     "LevelExtractorMixin",
     "MinecraftMixin",
-    "MouseHandlerMixin"
+    "MouseHandlerMixin",
+    "OptionsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

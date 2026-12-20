@@ -2,6 +2,7 @@ package b23.csa.mixin;
 
 import b23.csa.client.EscapeHold;
 import b23.csa.client.GameBindings;
+import b23.csa.client.KeyBinds;
 import b23.csa.client.RegionFlow;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyboardHandler;
@@ -20,7 +21,7 @@ abstract class KeyboardHandlerMixin {
     @Inject(method = "keyPress(JILnet/minecraft/client/input/KeyEvent;)V", at = @At("HEAD"), cancellable = true, remap = false)
     private void b23csa$openWarehouse(long window, int action, KeyEvent event, CallbackInfo callback) {
         boolean escape = event.key() == InputConstants.KEY_ESCAPE;
-        boolean open = action == InputConstants.PRESS && event.key() == InputConstants.KEY_F8
+        boolean open = action == InputConstants.PRESS && KeyBinds.openPanel().matches(event)
                 && RegionFlow.plainModifiers(event.modifiers());
         if (!escape && !open) return;
         Minecraft client = Minecraft.getInstance();
