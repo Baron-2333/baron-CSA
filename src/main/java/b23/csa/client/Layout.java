@@ -4,6 +4,11 @@ package b23.csa.client;
 final class Layout {
     record Frame(int left, int top, int width, int height) {}
 
+    record StockGrid(int columns, int rows, int cellWidth, int cellHeight) {
+        int pageSize() { return columns * rows; }
+        boolean compact() { return cellHeight == 34; }
+    }
+
     private Layout() {}
 
     static Frame frame(int screenWidth, int screenHeight) {
@@ -25,6 +30,12 @@ final class Layout {
     static int categoryGridTop(int frameHeight, int innerWidth) {
         if (!compact(frameHeight)) return 100;
         return innerWidth >= 240 ? 68 : 78;
+    }
+
+    static StockGrid stockGrid(int width, int height) {
+        int columns = columns(width, 88);
+        int cellHeight = height >= 56 ? 56 : 34;
+        return new StockGrid(columns, height / cellHeight, width / columns, cellHeight);
     }
 
     static int columns(int innerWidth, int cellWidth) {

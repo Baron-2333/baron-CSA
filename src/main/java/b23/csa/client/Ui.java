@@ -16,7 +16,7 @@ public final class Ui {
         return Component.literal(text(key, args));
     }
 
-    private static String locale() {
+    static String locale() {
         Minecraft client = Minecraft.getInstance();
         if (client == null || client.getLanguageManager() == null) return "en_us";
         return client.getLanguageManager().getSelected();

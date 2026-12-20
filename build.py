@@ -16,6 +16,7 @@ LIBRARIES = (
     "com.mojang:brigadier:1.3.11",
     "com.mojang:datafixerupper:10.0.21",
     "org.jspecify:jspecify:1.0.0",
+    "org.joml:joml:1.10.9",  # Minecraft 26.3 GUI matrix API; use the existing Modrinth cache.
     "com.google.guava:guava:33.6.0-jre",
     "org.slf4j:slf4j-api:2.0.17",
     "com.mojang:authlib:10.0.77",

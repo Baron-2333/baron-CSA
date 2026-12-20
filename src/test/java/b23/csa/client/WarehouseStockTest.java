@@ -27,7 +27,34 @@ public final class WarehouseStockTest {
             int grid = Layout.categoryGridTop(frameHeight, 272);
             check(Layout.rows(frameHeight - 26, grid, 22) > 0, "Category detail needs one unobstructed row at " + height);
         }
-        System.out.println("PASS: warehouse inventory counts, alias deduplication, unknowns and compact layout");
+        check(StockQuantity.lines("zh_cn", 130, 64).equals(new StockQuantity.Lines("2 组 2 个", "130 个")),
+                "64-stack grouping above raw total");
+        check(StockQuantity.lines("zh_cn", 34, 16).equals(new StockQuantity.Lines("2 组 2 个", "34 个")),
+                "16-stack grouping above raw total");
+        check(StockQuantity.lines("zh_cn", 96, 16).equals(new StockQuantity.Lines("6 组", "96 个")),
+                "Exact groups do not display a zero remainder");
+        check(StockQuantity.lines("zh_cn", 64, 64).equals(new StockQuantity.Lines("", "64 个")),
+                "A single stack stays a raw count without a duplicate line");
+        check(StockQuantity.lines("zh_cn", 130, 1).equals(new StockQuantity.Lines("", "130 个")),
+                "Non-stackable means raw count only");
+        check(StockQuantity.lines("en_us", 130, 64).equals(new StockQuantity.Lines("2 stacks + 2", "×130")),
+                "English grouped quantity and raw total");
+        check(StockQuantity.lines("zh_cn", 3_000_000_002L, 64)
+                .equals(new StockQuantity.Lines("46875000 组 2 个", "3000000002 个")), "Count stays a long");
+        for (int height : new int[] {150, 170, 240, 480}) {
+            int frameHeight = Layout.frame(320, height).height();
+            int available = frameHeight - 28 - Layout.dashboardFirstRow(frameHeight, false);
+            var grid = Layout.stockGrid(200, available);
+            check(grid.columns() >= 2 && grid.rows() > 0, "Inventory has a real grid at height " + height);
+            check(grid.columns() * grid.cellWidth() <= 200 && grid.rows() * grid.cellHeight() <= available,
+                    "Grid stays inside content area at height " + height);
+        }
+        check(StockQuantity.lines("en_us", 1023, 64).grouped().equals("15 stacks + 63"),
+                "The whole remainder must survive narrow cells");
+        check(StockQuantity.fitScale(76, 72) < 1.0f && StockQuantity.fitScale(76, 72) * 76 <= 71.001f,
+                "Narrow cells scale the full count including a shadow margin");
+        check(StockQuantity.fitScale(27, 72) == 1.0f, "Counts that fit retain the original size");
+        System.out.println("PASS: warehouse inventory totals, stack quantities, narrow count fitting and grid layout");
     }
     private static void check(boolean pass, String reason) { if (!pass) throw new AssertionError(reason); }
 }

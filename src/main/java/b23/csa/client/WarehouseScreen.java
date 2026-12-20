@@ -36,6 +36,7 @@ final class WarehouseScreen extends Screen {
     private long generation, deleteDeadline;
     private int page, pageSize, rowsY, x, y, w, h, sidebar, bodyX, bodyW, footer;
     private Button deleteButton;
+    private Layout.StockGrid stockGrid;
 
     WarehouseScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, String selected) {
         this(store, catalog, valid, selected, Tab.STOCK);
@@ -59,7 +60,8 @@ final class WarehouseScreen extends Screen {
         bodyW = w - sidebar - 24;
         footer = y + h - 28;
         rowsY = y + Layout.dashboardFirstRow(h, tab == Tab.CATEGORIES);
-        pageSize = Layout.rows(footer, rowsY, ROW);
+        stockGrid = Layout.stockGrid(bodyW, Math.max(0, footer - rowsY - 2));
+        pageSize = tab == Tab.STOCK ? stockGrid.pageSize() : Layout.rows(footer, rowsY, ROW);
         deleteButton = null;
         if (!dataLoaded && tab != Tab.SETTINGS) load();
         for (Tab destination : Tab.values()) {
@@ -299,20 +301,57 @@ final class WarehouseScreen extends Screen {
         if (stock != null && stock.loaded() > 0 && inventory.isEmpty()) {
             line(g, Ui.text("dashboard.empty_boxes"), bodyX, rowsY + 6, bodyW, RegionFlow.STATUS_COLOR);
         }
+        String lang = Ui.locale();
+        int cellW = stockGrid.cellWidth();
+        int cellH = stockGrid.cellHeight();
         for (int i = 0, first = page * pageSize; i < pageSize && first + i < inventory.size(); i++) {
             var item = inventory.get(first + i);
-            String label = ItemCatalog.displayName(item.getKey());
-            String amount = "×" + item.getValue();
-            int rowY = rowsY + ROW * i;
-            g.fill(bodyX, rowY, bodyX + bodyW, rowY + ROW - 2, (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D);
             var icon = ItemCatalog.stack(item.getKey());
-            if (icon != null && !icon.isEmpty()) g.item(icon, bodyX + 4, rowY + 3);
-            int countW = font.width(amount);
-            line(g, label, bodyX + 24, rowY + 7, bodyW - countW - 34, 0xFFE5ECF2);
-            g.text(font, amount, bodyX + bodyW - countW - 5, rowY + 7, 0xFFA5E5BE);
-            if (mouseX >= bodyX && mouseX < bodyX + bodyW && mouseY >= rowY && mouseY < rowY + ROW - 2) {
-                g.setTooltipForNextFrame(Component.literal(label + " " + amount + " · " + item.getKey()), mouseX, mouseY);
+            int stackLimit = icon == null || !icon.isStackable() ? 1 : icon.getMaxStackSize();
+            String label = ItemCatalog.displayName(item.getKey());
+            var amount = StockQuantity.lines(lang, item.getValue(), stackLimit);
+            int cellX = bodyX + cellW * (i % stockGrid.columns());
+            int cellY = rowsY + cellH * (i / stockGrid.columns());
+            boolean compact = stockGrid.compact();
+            boolean grouped = !amount.grouped().isEmpty();
+            int center = cellX + cellW / 2;
+            int textWidth = cellW - (compact ? 29 : 10);
+            int textCenter = compact ? cellX + 23 + textWidth / 2 : center;
+            g.fill(cellX + 1, cellY + 1, cellX + cellW - 2, cellY + cellH - 2, 0xFF263646);
+            if (icon != null && !icon.isEmpty()) {
+                g.item(icon, compact ? cellX + 4 : center - 8, cellY + (compact ? 9 : 3));
             }
+            if (!compact) {
+                g.centeredText(font, font.plainSubstrByWidth(label, cellW - 10), center, cellY + 22, 0xFFE5ECF2);
+            }
+            if (grouped) {
+                drawQuantity(g, amount.grouped(), textCenter, cellY + (compact ? 7 : 33), textWidth, 0xFFA5E5BE);
+            }
+            drawQuantity(g, amount.total(), textCenter, cellY + (compact ? (grouped ? 18 : 12) : (grouped ? 44 : 38)),
+                    textWidth, grouped ? 0xFFB9C9D8 : 0xFFA5E5BE);
+            if (mouseX >= cellX + 1 && mouseX < cellX + cellW - 2 && mouseY >= cellY + 1 && mouseY < cellY + cellH - 2) {
+                String limit = Ui.text(stackLimit <= 1 ? "dashboard.stock_unstackable" : "dashboard.stock_limit", stackLimit);
+                String summaryCount = grouped ? amount.grouped() + " · " + amount.total() : amount.total();
+                g.setTooltipForNextFrame(Component.literal(label + " · " + summaryCount + " · " + limit), mouseX, mouseY);
+            }
+        }
+    }
+
+    private void drawQuantity(GuiGraphicsExtractor g, String text, int center, int top, int width, int color) {
+        int measured = font.width(text);
+        float scale = StockQuantity.fitScale(measured, width);
+        if (scale >= 1.0f) {
+            g.centeredText(font, text, center, top, color);
+            return;
+        }
+        var pose = g.pose();
+        pose.pushMatrix();
+        try {
+            pose.translate(center - measured * scale / 2.0f, top + (1.0f - scale) * font.lineHeight / 2.0f);
+            pose.scale(scale, scale);
+            g.text(font, text, 0, 0, color);
+        } finally {
+            pose.popMatrix();
         }
     }
 
