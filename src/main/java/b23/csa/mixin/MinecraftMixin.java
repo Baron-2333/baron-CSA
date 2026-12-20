@@ -1,5 +1,6 @@
 package b23.csa.mixin;
 
+import b23.csa.client.ChestAudit;
 import b23.csa.client.ChestFlow;
 import b23.csa.client.RegionFlow;
 import net.minecraft.client.Minecraft;
@@ -14,5 +15,6 @@ abstract class MinecraftMixin {
     private void b23csa$warehouseTick(CallbackInfo callback) {
         RegionFlow.clearIfInterrupted((Minecraft) (Object) this);
         ChestFlow.clearIfInterrupted((Minecraft) (Object) this);
+        ChestAudit.tick((Minecraft) (Object) this);
     }
 }

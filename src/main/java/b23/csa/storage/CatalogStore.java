@@ -23,6 +23,8 @@ public final class CatalogStore {
     public record Category(String name, int itemCount) {}
     /** A stored chest with its container type id (chest, double_chest, barrel, shulker_box, container). */
     public record BoundChest(ChestKey key, String kind) {}
+    /** The region/category a chest is bound to. */
+    public record ChestBinding(String region, String category, String kind) {}
 
     private record Key(String region, String category) {}
 
@@ -149,6 +151,48 @@ public final class CatalogStore {
 
     private static final java.util.Set<String> KINDS =
             java.util.Set.of("chest", "double_chest", "barrel", "shulker_box", "container");
+
+    public List<ChestBinding> findChest(ChestKey chest) throws IOException {
+        Objects.requireNonNull(chest, "chest");
+        var result = new ArrayList<ChestBinding>();
+        for (var entry : readChests().entrySet()) {
+            for (BoundChest bound : entry.getValue()) {
+                if (bound.key().equals(chest)) {
+                    result.add(new ChestBinding(entry.getKey().region(), entry.getKey().category(), bound.kind()));
+                }
+            }
+        }
+        return result;
+    }
+
+    public boolean removeChest(String region, String category, ChestKey chest) throws IOException {
+        Key key = key(region, category);
+        var entries = readChests();
+        List<BoundChest> current = entries.get(key);
+        if (current == null) return false;
+        var remaining = current.stream().filter(item -> !item.key().equals(Objects.requireNonNull(chest, "chest"))).toList();
+        if (remaining.size() == current.size()) return false;
+        entries.put(key, remaining);
+        writeChests(entries);
+        return true;
+    }
+
+    /** Removes every category item list and chest binding that belongs to the region. */
+    public boolean deleteRegion(String region) throws IOException {
+        String name = checkedName(region, "Region");
+        boolean changed = false;
+        var items = read();
+        if (items.keySet().removeIf(key -> key.region().equals(name))) {
+            write(items);
+            changed = true;
+        }
+        var chests = readChests();
+        if (chests.keySet().removeIf(key -> key.region().equals(name))) {
+            writeChests(chests);
+            changed = true;
+        }
+        return changed;
+    }
 
     private Key key(String region, String category) {
         return new Key(checkedName(region, "Region"), checkedName(category, "Category"));

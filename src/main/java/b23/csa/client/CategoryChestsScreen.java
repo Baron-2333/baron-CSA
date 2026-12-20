@@ -1,6 +1,7 @@
 package b23.csa.client;
 
 import b23.csa.storage.CatalogStore;
+import b23.csa.storage.ChestKey;
 import java.io.IOException;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -10,7 +11,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 final class CategoryChestsScreen extends Screen {
-    private static final int ROW_HEIGHT = 14;
+    private static final int ROW_HEIGHT = 22;
     private final CatalogStore catalog;
     private final String region;
     private final String category;
@@ -48,6 +49,12 @@ final class CategoryChestsScreen extends Screen {
         previous = button("region.previous", left, footer, nav, () -> { page--; updateNavigation(); });
         next = button("region.next", left + nav + 4, footer, nav, () -> { page++; updateNavigation(); });
         updateNavigation();
+        int firstRow = page * rows;
+        for (int i = 0; i < rows && firstRow + i < chests.size(); i++) {
+            var chest = chests.get(firstRow + i);
+            addRenderableWidget(Button.builder(Ui.tr("chests.remove"), ignored -> remove(chest.key()))
+                    .bounds(left + inner - 64, top + 72 + i * ROW_HEIGHT + 1, 56, 20).build());
+        }
         button("region.back", left + inner - 76, footer, 76, this::onClose);
     }
 
@@ -67,6 +74,25 @@ final class CategoryChestsScreen extends Screen {
             statusColor = RegionFlow.ERROR_COLOR;
             chests = List.of();
         }
+    }
+
+    private void remove(ChestKey key) {
+        if (!valid.getAsBoolean()) {
+            minecraft.gui.setScreen(null);
+            return;
+        }
+        try {
+            if (!catalog.removeChest(region, category, key)) return;
+        } catch (IOException failure) {
+            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not remove category chest", failure);
+            status = Ui.tr("chests.write_error");
+            statusColor = RegionFlow.ERROR_COLOR;
+            return;
+        }
+        status = Ui.tr("chests.removed");
+        statusColor = RegionFlow.SUCCESS_COLOR;
+        reload();
+        rebuildWidgets();
     }
 
     private int pages() { return chests.isEmpty() ? 1 : 1 + (chests.size() - 1) / rows; }
@@ -89,9 +115,9 @@ final class CategoryChestsScreen extends Screen {
         for (int i = 0; i < rows && first + i < chests.size(); i++) {
             int y = top + 72 + i * ROW_HEIGHT;
             String text = position(chests.get(first + i));
-            graphics.fill(left, y - 1, left + inner, y + ROW_HEIGHT - 2, (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D);
-            graphics.text(font, font.plainSubstrByWidth(text, inner - 10), left + 5, y + 2, 0xFFE5ECF2);
-            if (mouseX >= left && mouseX < left + inner && mouseY >= y - 1 && mouseY < y + ROW_HEIGHT - 2) {
+            graphics.fill(left, y, left + inner, y + ROW_HEIGHT - 2, (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D);
+            graphics.text(font, font.plainSubstrByWidth(text, inner - 76), left + 5, y + 6, 0xFFE5ECF2);
+            if (mouseX >= left && mouseX < left + inner - 68 && mouseY >= y && mouseY < y + ROW_HEIGHT - 2) {
                 graphics.setTooltipForNextFrame(Component.literal(text), mouseX, mouseY);
             }
         }

@@ -98,7 +98,16 @@ final class L10n {
             Map.entry("chest.kind.shulker_box", "Shulker box"),
             Map.entry("chest.kind.container", "Container"),
             Map.entry("chest.aim", "Target: %s %s · click left/right to add · Esc finishes"),
-            Map.entry("chest.aim_bound", "Target: %s %s (already in this category) · Esc finishes"));
+            Map.entry("chest.aim_bound", "Target: %s %s (already in this category) · Esc finishes"),
+            Map.entry("home.delete_region", "Delete warehouse"),
+            Map.entry("home.delete_confirm", "Confirm delete"),
+            Map.entry("home.delete_warning", "Click Confirm delete again to remove this warehouse and its categories."),
+            Map.entry("home.deleted", "Warehouse deleted: %s"),
+            Map.entry("chests.remove", "Remove"),
+            Map.entry("chests.removed", "Chest removed."),
+            Map.entry("chests.write_error", "Could not save the chests. See latest.log."),
+            Map.entry("audit.ok", "Matches category: %s items"),
+            Map.entry("audit.mixed", "Unexpected items: %s"));
 
     private static final Map<String, String> ZH = Map.ofEntries(
             Map.entry("warehouse.title", "B23-CSA 仓库"),
@@ -192,7 +201,16 @@ final class L10n {
             Map.entry("chest.kind.shulker_box", "潜影盒"),
             Map.entry("chest.kind.container", "容器"),
             Map.entry("chest.aim", "目标：%s %s · 左键或右键添加 · Esc 完成"),
-            Map.entry("chest.aim_bound", "目标：%s %s（已在当前分类） · Esc 完成"));
+            Map.entry("chest.aim_bound", "目标：%s %s（已在当前分类） · Esc 完成"),
+            Map.entry("home.delete_region", "删除仓库"),
+            Map.entry("home.delete_confirm", "确认删除"),
+            Map.entry("home.delete_warning", "再点一次「确认删除」将删除该仓库及其分类、箱子和物品数据。"),
+            Map.entry("home.deleted", "已删除仓库：%s"),
+            Map.entry("chests.remove", "移除"),
+            Map.entry("chests.removed", "已移除箱子。"),
+            Map.entry("chests.write_error", "保存箱子数据失败，请查看 latest.log。"),
+            Map.entry("audit.ok", "与分类一致：%s 件物品"),
+            Map.entry("audit.mixed", "发现杂物：%s"));
 
     private L10n() {}
 

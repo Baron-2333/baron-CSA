@@ -29,6 +29,19 @@ public final class WarehouseRegions {
         Objects.requireNonNull(region, "region");
         var entries = read();
         if (entries.putIfAbsent(name, region) != null) return false;
+        write(entries);
+        return true;
+    }
+
+    public boolean delete(String input) throws IOException {
+        String name = checkedName(input);
+        var entries = read();
+        if (entries.remove(name) == null) return false;
+        write(entries);
+        return true;
+    }
+
+    private void write(TreeMap<String, WarehouseRegion> entries) throws IOException {
         var values = new Properties();
         entries.forEach((key, value) -> values.setProperty(key, value.encode()));
         Files.createDirectories(file.getParent());
@@ -43,7 +56,6 @@ public final class WarehouseRegions {
             catch (IOException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;
         }
-        return true;
     }
 
     private TreeMap<String, WarehouseRegion> read() throws IOException {

@@ -1,5 +1,6 @@
 package b23.csa.mixin;
 
+import b23.csa.client.ChestAudit;
 import b23.csa.client.ChestFlow;
 import b23.csa.client.RegionFlow;
 import net.minecraft.client.Minecraft;
@@ -15,5 +16,6 @@ abstract class LevelExtractorMixin {
     private void b23csa$warehouseOutline(CallbackInfo callback) {
         RegionFlow.render(Minecraft.getInstance(), (LevelExtractor) (Object) this);
         ChestFlow.render(Minecraft.getInstance(), (LevelExtractor) (Object) this);
+        ChestAudit.render(Minecraft.getInstance(), (LevelExtractor) (Object) this);
     }
 }

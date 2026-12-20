@@ -37,6 +37,9 @@ public final class WarehouseRegionTest {
         rejects(() -> firstWorld.create("a\nb", unit));
         check(firstWorld.list().contains(new WarehouseRegions.Entry(name, area)) && firstWorld.list().size() == 2,
                 "An invalid name or duplicate must not replace a region");
+        check(firstWorld.delete("annex") && !firstWorld.delete("annex"), "Deleting a region is idempotent");
+        check(new WarehouseRegions(root.resolve("world-one")).list().equals(
+                List.of(new WarehouseRegions.Entry(name, area))), "Deleted region is removed from disk");
         check(secondWorld.list().isEmpty(), "Regions must not leak into a different world");
         Path blocked = root.resolve("blocked");
         Path file = blocked.resolve("b23-csa/regions.properties");

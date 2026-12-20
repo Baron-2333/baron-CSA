@@ -33,7 +33,9 @@ final class WarehouseScreen extends Screen {
     private int leftW, listTop, leftRows, leftPages;
     private int rightX, rightW, gridTop, cardCols, cardRows, cardW, pageSize, pages;
     private final int cardH = 46;
-    private Button leftPrev, leftNext, catPrev, catNext;
+    private Button leftPrev, leftNext, catPrev, catNext, deleteButton;
+    private boolean confirmDelete;
+    private int confirmDeleteTicks;
 
     WarehouseScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, String selected) {
         super(Ui.tr("warehouse.title"));
@@ -75,6 +77,8 @@ final class WarehouseScreen extends Screen {
         button("region.create", left + inner - 60 - 4 - 96, topButtonY, 96, this::newWarehouse);
         if (!regions.isEmpty()) {
             button("home.manage", rightX + rightW - 96, top + 40, 96, this::manageCategories);
+            deleteButton = button("home.delete_region", rightX + rightW - 96 - 4 - 104, top + 40, 104, this::deleteWarehouse);
+            deleteButton.setMessage(Ui.tr(confirmDelete ? "home.delete_confirm" : "home.delete_region"));
             int leftNav = Math.min(70, (leftW - 4) / 2);
             leftPrev = button("region.previous", left, bottom - 20, leftNav, () -> { leftPage--; rebuildWidgets(); });
             leftNext = button("region.next", left + leftNav + 4, bottom - 20, leftW - leftNav - 4, () -> { leftPage++; rebuildWidgets(); });
@@ -142,6 +146,37 @@ final class WarehouseScreen extends Screen {
         minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, select));
     }
 
+    private void deleteWarehouse() {
+        if (!valid.getAsBoolean() || selected == null) return;
+        if (!confirmDelete) {
+            confirmDelete = true;
+            confirmDeleteTicks = 100;
+            if (deleteButton != null) deleteButton.setMessage(Ui.tr("home.delete_confirm"));
+            status = Ui.tr("home.delete_warning");
+            statusColor = RegionFlow.ERROR_COLOR;
+            return;
+        }
+        String deleted = selected;
+        try {
+            store.delete(deleted);
+            catalog.deleteRegion(deleted);
+        } catch (IOException failure) {
+            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not delete warehouse", failure);
+            confirmDelete = false;
+            if (deleteButton != null) deleteButton.setMessage(Ui.tr("home.delete_region"));
+            status = Ui.tr("categories.write_error");
+            statusColor = RegionFlow.ERROR_COLOR;
+            return;
+        }
+        confirmDelete = false;
+        selected = null;
+        categoryPage = 0;
+        leftPage = 0;
+        rebuildWidgets();
+        status = Ui.tr("home.deleted", deleted);
+        statusColor = RegionFlow.SUCCESS_COLOR;
+    }
+
     private void updateNavigation() {
         if (leftPrev == null) return;
         leftPrev.active = leftPage > 0;
@@ -150,7 +185,17 @@ final class WarehouseScreen extends Screen {
         catNext.active = categoryPage + 1 < pages;
     }
 
-    @Override public void tick() { if (!valid.getAsBoolean()) minecraft.gui.setScreen(null); }
+    @Override
+    public void tick() {
+        if (!valid.getAsBoolean()) {
+            minecraft.gui.setScreen(null);
+            return;
+        }
+        if (confirmDelete && --confirmDeleteTicks <= 0) {
+            confirmDelete = false;
+            if (deleteButton != null) deleteButton.setMessage(Ui.tr("home.delete_region"));
+        }
+    }
     @Override public void onClose() { minecraft.gui.setScreen(null); }
 
     @Override
@@ -181,6 +226,8 @@ final class WarehouseScreen extends Screen {
         if (!valid.getAsBoolean()) return;
         selected = name;
         categoryPage = 0;
+        confirmDelete = false;
+        confirmDeleteTicks = 0;
         rebuildWidgets();
     }
 
@@ -223,7 +270,7 @@ final class WarehouseScreen extends Screen {
             graphics.text(font, font.plainSubstrByWidth(selected, rightW), rightX, top + 44, 0xFFFFFFFF);
             var region = regions.stream().filter(entry -> entry.name().equals(selected)).findFirst().orElse(null);
             if (region != null) {
-                graphics.text(font, font.plainSubstrByWidth(regionMeta(region), rightW - 104), rightX, top + 58, 0xFFB9C9D8);
+                graphics.text(font, font.plainSubstrByWidth(regionMeta(region), Math.max(20, rightW - 216)), rightX, top + 58, 0xFFB9C9D8);
             }
         }
         if (!status.getString().isEmpty()) {
