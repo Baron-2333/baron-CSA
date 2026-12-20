@@ -11,6 +11,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
 
 /** Root warehouse panel: the three pages share a sidebar and selected warehouse. */
 final class WarehouseScreen extends Screen {
@@ -304,30 +305,28 @@ final class WarehouseScreen extends Screen {
         String lang = Ui.locale();
         int cellW = stockGrid.cellWidth();
         int cellH = stockGrid.cellHeight();
+        int gridX = bodyX + (bodyW - stockGrid.columns() * cellW) / 2;
         for (int i = 0, first = page * pageSize; i < pageSize && first + i < inventory.size(); i++) {
             var item = inventory.get(first + i);
             var icon = ItemCatalog.stack(item.getKey());
             int stackLimit = icon == null || !icon.isStackable() ? 1 : icon.getMaxStackSize();
             String label = ItemCatalog.displayName(item.getKey());
             var amount = StockQuantity.lines(lang, item.getValue(), stackLimit);
-            int cellX = bodyX + cellW * (i % stockGrid.columns());
+            int cellX = gridX + cellW * (i % stockGrid.columns());
             int cellY = rowsY + cellH * (i / stockGrid.columns());
             boolean compact = stockGrid.compact();
             boolean grouped = !amount.grouped().isEmpty();
             int center = cellX + cellW / 2;
-            int textWidth = cellW - (compact ? 29 : 10);
-            int textCenter = compact ? cellX + 23 + textWidth / 2 : center;
+            int textWidth = cellW - 6;
             g.fill(cellX + 1, cellY + 1, cellX + cellW - 2, cellY + cellH - 2, 0xFF263646);
-            if (icon != null && !icon.isEmpty()) {
-                g.item(icon, compact ? cellX + 4 : center - 8, cellY + (compact ? 9 : 3));
-            }
+            if (icon != null && !icon.isEmpty()) drawStockIcon(g, icon, center - 6, cellY + 3);
             if (!compact) {
-                g.centeredText(font, font.plainSubstrByWidth(label, cellW - 10), center, cellY + 22, 0xFFE5ECF2);
+                String shortName = font.plainSubstrByWidth(label, textWidth * 4 / 3);
+                drawStockText(g, shortName, center, cellY + 16, textWidth, 0xFFE5ECF2);
             }
-            if (grouped) {
-                drawQuantity(g, amount.grouped(), textCenter, cellY + (compact ? 7 : 33), textWidth, 0xFFA5E5BE);
-            }
-            drawQuantity(g, amount.total(), textCenter, cellY + (compact ? (grouped ? 18 : 12) : (grouped ? 44 : 38)),
+            int quantityY = cellY + (compact ? 16 : 25);
+            if (grouped) drawStockText(g, amount.grouped(), center, quantityY, textWidth, 0xFFA5E5BE);
+            drawStockText(g, amount.total(), center, quantityY + (grouped ? 8 : 4),
                     textWidth, grouped ? 0xFFB9C9D8 : 0xFFA5E5BE);
             if (mouseX >= cellX + 1 && mouseX < cellX + cellW - 2 && mouseY >= cellY + 1 && mouseY < cellY + cellH - 2) {
                 String limit = Ui.text(stackLimit <= 1 ? "dashboard.stock_unstackable" : "dashboard.stock_limit", stackLimit);
@@ -337,13 +336,21 @@ final class WarehouseScreen extends Screen {
         }
     }
 
-    private void drawQuantity(GuiGraphicsExtractor g, String text, int center, int top, int width, int color) {
-        int measured = font.width(text);
-        float scale = StockQuantity.fitScale(measured, width);
-        if (scale >= 1.0f) {
-            g.centeredText(font, text, center, top, color);
-            return;
+    private static void drawStockIcon(GuiGraphicsExtractor g, ItemStack icon, int x, int y) {
+        var pose = g.pose();
+        pose.pushMatrix();
+        try {
+            pose.translate(x, y);
+            pose.scale(0.75f, 0.75f);
+            g.item(icon, 0, 0);
+        } finally {
+            pose.popMatrix();
         }
+    }
+
+    private void drawStockText(GuiGraphicsExtractor g, String text, int center, int top, int width, int color) {
+        int measured = font.width(text);
+        float scale = Math.min(0.75f, StockQuantity.fitScale(measured, width));
         var pose = g.pose();
         pose.pushMatrix();
         try {

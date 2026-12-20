@@ -33,9 +33,9 @@ final class Layout {
     }
 
     static StockGrid stockGrid(int width, int height) {
-        int columns = columns(width, 88);
-        int cellHeight = height >= 56 ? 56 : 34;
-        return new StockGrid(columns, height / cellHeight, width / columns, cellHeight);
+        int columns = Math.min(9, columns(width, 46));
+        int cellHeight = height >= 44 ? 44 : 34;
+        return new StockGrid(columns, height / cellHeight, Math.min(52, width / columns), cellHeight);
     }
 
     static int columns(int innerWidth, int cellWidth) {
