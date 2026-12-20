@@ -24,11 +24,33 @@ import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.ShulkerBoxMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.AnvilBlock;
+import net.minecraft.world.level.block.BarrelBlock;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.BellBlock;
+import net.minecraft.world.level.block.ButtonBlock;
 import net.minecraft.world.level.block.CactusBlock;
+import net.minecraft.world.level.block.CakeBlock;
+import net.minecraft.world.level.block.CartographyTableBlock;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.ComposterBlock;
+import net.minecraft.world.level.block.CraftingTableBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.FireBlock;
+import net.minecraft.world.level.block.FlowerPotBlock;
+import net.minecraft.world.level.block.GrindstoneBlock;
+import net.minecraft.world.level.block.LeverBlock;
+import net.minecraft.world.level.block.LoomBlock;
+import net.minecraft.world.level.block.NoteBlock;
 import net.minecraft.world.level.block.PowderSnowBlock;
+import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
+import net.minecraft.world.level.block.SignBlock;
+import net.minecraft.world.level.block.SmithingTableBlock;
+import net.minecraft.world.level.block.StonecutterBlock;
 import net.minecraft.world.level.block.SweetBerryBushBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -95,13 +117,21 @@ public final class TransferAutomation {
 
     private BlockPos openPos;
     private int openTries;
+    private int menuWait;
 
     private ClickRun run;
 
     private BlockPos boxPos;
+    private final java.util.Set<BlockPos> triedSpots = new java.util.HashSet<>();
+    private int placeAttempts;
     private boolean boxInFlight;
     private int boxOriginSlot = -1;
     private int boxHotbar = -1;
+    private int swapStage;
+    private int swapTicks;
+    private int freeHotbarSlot = -1;
+    private int freeMainSlot = -1;
+    private int expectedPreexisting;
     private String boxItemId;
     private int boxOriginalCount;
     private String expectedBoxSignature;
@@ -238,6 +268,7 @@ public final class TransferAutomation {
     private void enter(State next) {
         state = next;
         stateTicks = 0;
+        menuWait = 0;
     }
 
     private void tickPrepare(Minecraft client) {
@@ -274,12 +305,11 @@ public final class TransferAutomation {
         var player = client.player;
         var slots = inventorySlots(player);
         int room = TransferPlanner.room(slots, 0, slots.size(), itemId, maxStack);
-        int roomSpare = TransferPlanner.roomLeavingHotbarSlot(slots, 0, itemId, maxStack);
+        int roomSpare = TransferPlanner.roomLeavingEmptySlot(slots, 0, slots.size(), itemId, maxStack);
         int target = Math.min(left, room);
         if (target <= 0) { fail(client, Ui.text("transfer.reason.inventory")); return; }
         if (normalTotal < target) {
             if (player.hasInfiniteMaterials()) { fail(client, Ui.text("transfer.reason.creative_box")); return; }
-            if (!hasEmptyHotbar(player)) { fail(client, Ui.text("transfer.reason.hotbar")); return; }
             target = Math.min(target, roomSpare);
             if (target <= 0) { fail(client, Ui.text("transfer.reason.inventory")); return; }
         }
@@ -534,7 +564,13 @@ public final class TransferAutomation {
         var menu = player.containerMenu;
         if (menu != player.inventoryMenu && containerSize(menu) > 0 && client.gui.screen() != null) {
             openTries = 0;
-            onMenuOpened(client, menu, containerSize(menu), afterOpen);
+            if (menuWait > 0) {
+                if (--menuWait > 0) return;
+                onMenuOpened(client, menu, containerSize(menu), afterOpen);
+                return;
+            }
+            // Let the server's slot contents arrive before planning any click.
+            menuWait = 2;
             return;
         }
         if (client.gui.screen() != null && stateTicks > 12) {
@@ -560,6 +596,8 @@ public final class TransferAutomation {
                 if (run == null) return;
                 enter(State.TAKE_SOURCE);
             } else {
+                swapStage = 0;
+                swapTicks = 0;
                 enter(State.SWAP_BOX);
             }
         } else if (afterOpen == State.TAKE_BOX) {
@@ -600,6 +638,8 @@ public final class TransferAutomation {
             case SELECT -> enter(State.SELECT);
             case PLACE_BOX -> {
                 if (boxHotbar >= 0) player.getInventory().setSelectedSlot(boxHotbar);
+                triedSpots.clear();
+                placeAttempts = 0;
                 enter(State.PLACE_BOX);
             }
             case BREAK_BOX -> enter(State.BREAK_BOX);
@@ -730,6 +770,7 @@ public final class TransferAutomation {
             if (entry != null) entry[1] = Math.max(0, entry[1] - pendingAmount);
             tripTaken += pendingAmount;
             expectedBoxSignature = boxSignatureOfMenu(boxItemId, client.player.containerMenu, containerSize);
+            expectedPreexisting = countBoxInInventory(client.player, expectedBoxSignature);
             closeMenu(client, AfterClose.BREAK_BOX);
         } else {
             delivered += tripTaken;
@@ -760,7 +801,8 @@ public final class TransferAutomation {
             fail(client, Ui.text("transfer.reason.interrupted"));
             return;
         }
-        if (stateTicks == 1) {
+        swapTicks++;
+        if (swapStage == 0) {
             int boxSlot = -1;
             for (int i = 0; i < containerSize; i++) {
                 var stack = menu.slots.get(i).getItem();
@@ -770,42 +812,96 @@ public final class TransferAutomation {
                 }
             }
             if (boxSlot < 0) { fail(client, Ui.text("transfer.reason.supply_changed")); return; }
-            int hotbar = -1;
-            for (int h = 0; h < 9; h++) {
-                if (menu.slots.get(containerSize + 27 + h).getItem().isEmpty()) { hotbar = h; break; }
-            }
-            if (hotbar < 0) { fail(client, Ui.text("transfer.reason.hotbar")); return; }
             boxStackBefore = menu.slots.get(boxSlot).getItem().copy();
             boxItemId = TransferSupplyReader.itemId(boxStackBefore);
             boxOriginalCount = TransferSupplyReader.contentCount(boxStackBefore, itemId);
             boxOriginSlot = boxSlot;
-            boxHotbar = hotbar;
-            boxInFlight = true;
-            applySwap(client, menu, boxSlot, hotbar);
+            int hotbar = -1;
+            for (int h = 0; h < 9; h++) {
+                if (menu.slots.get(containerSize + 27 + h).getItem().isEmpty()) { hotbar = h; break; }
+            }
+            if (hotbar >= 0) { startSwap(client, menu, hotbar); return; }
+            // No empty hotbar slot: shift-click fills the hotbar first, so move one hotbar stack into an
+            // empty main inventory slot (the trip capacity reserved one empty slot for the box).
+            int mainEmpty = -1;
+            for (int i = 0; i < 27; i++) {
+                if (menu.slots.get(containerSize + i).getItem().isEmpty()) { mainEmpty = i; break; }
+            }
+            int selected = player.getInventory().getSelectedSlot();
+            int toFree = -1;
+            for (int h = 8; h >= 0; h--) {
+                if (h != selected && !menu.slots.get(containerSize + 27 + h).getItem().isEmpty()) { toFree = h; break; }
+            }
+            if (toFree < 0) {
+                for (int h = 0; h < 9; h++) {
+                    if (!menu.slots.get(containerSize + 27 + h).getItem().isEmpty()) { toFree = h; break; }
+                }
+            }
+            if (mainEmpty < 0 || toFree < 0) { fail(client, Ui.text("transfer.reason.hotbar")); return; }
+            freeHotbarSlot = toFree;
+            freeMainSlot = mainEmpty;
+            client.gameMode.handleContainerInput(menu.containerId, containerSize + 27 + toFree, 0,
+                    ContainerInput.PICKUP, player);
+            swapStage = 1;
+            swapTicks = 0;
             return;
         }
-        if (stateTicks < 4) return;
-        var moved = menu.slots.get(containerSize + 27 + boxHotbar).getItem();
-        if (!TransferSupplyReader.signature(moved).equals(TransferSupplyReader.signature(boxStackBefore))) {
-            if (stateTicks > 10) fail(client, Ui.text("transfer.reason.box"));
+        if (swapStage == 1) {
+            if (swapTicks < 2) return;
+            if (menu.getCarried().isEmpty()) { fail(client, Ui.text("transfer.reason.box")); return; }
+            client.gameMode.handleContainerInput(menu.containerId, containerSize + freeMainSlot, 0,
+                    ContainerInput.PICKUP, player);
+            swapStage = 2;
+            swapTicks = 0;
             return;
         }
-        message(client, Ui.text("transfer.progress_box", position(sourceKey), itemName), true);
-        closeMenu(client, AfterClose.PLACE_BOX);
+        if (swapStage == 2) {
+            if (swapTicks < 3) return;
+            if (!menu.getCarried().isEmpty()
+                    || !menu.slots.get(containerSize + 27 + freeHotbarSlot).getItem().isEmpty()) {
+                if (swapTicks > 15) fail(client, Ui.text("transfer.reason.hotbar"));
+                return;
+            }
+            startSwap(client, menu, freeHotbarSlot);
+            return;
+        }
+        if (swapStage == 3) {
+            if (swapTicks < 4) return;
+            var moved = menu.slots.get(containerSize + 27 + boxHotbar).getItem();
+            if (!TransferSupplyReader.signature(moved).equals(TransferSupplyReader.signature(boxStackBefore))) {
+                if (swapTicks > 12) fail(client, Ui.text("transfer.reason.box"));
+                return;
+            }
+            message(client, Ui.text("transfer.progress_box", position(sourceKey), itemName), true);
+            closeMenu(client, AfterClose.PLACE_BOX);
+        }
+    }
+
+    private void startSwap(Minecraft client, AbstractContainerMenu menu, int hotbar) {
+        boxHotbar = hotbar;
+        boxInFlight = true;
+        applySwap(client, menu, boxOriginSlot, hotbar);
+        swapStage = 3;
+        swapTicks = 0;
     }
 
     private void tickPlaceBox(Minecraft client) {
         var player = client.player;
         var inventory = player.getInventory();
+        if (client.gui.screen() != null) {
+            // The support block opened a screen (workstation etc.) instead of letting the box be placed.
+            client.gui.setScreen(null);
+            placeFailed(client);
+            return;
+        }
         if (boxPos == null) {
-            if (stateTicks > 1) { fail(client, Ui.text("transfer.reason.place")); return; }
             var selected = inventory.getSelectedItem();
             if (!TransferSupplyReader.isShulker(selected)
                     || TransferSupplyReader.contentCount(selected, itemId) != boxOriginalCount) {
                 fail(client, Ui.text("transfer.reason.place"));
                 return;
             }
-            var spot = findPlaceSpot(client, player);
+            var spot = findPlaceSpot(player);
             if (spot == null) { fail(client, Ui.text("transfer.reason.place")); return; }
             boxPos = spot;
             face(player, spot);
@@ -821,10 +917,18 @@ public final class TransferAutomation {
             openTries = 0;
             return;
         }
-        if (stateTicks > 15) { boxPos = null; fail(client, Ui.text("transfer.reason.place")); }
+        if (stateTicks > 12) placeFailed(client);
     }
 
-    private BlockPos findPlaceSpot(Minecraft client, LocalPlayer player) {
+    private void placeFailed(Minecraft client) {
+        if (boxPos != null) triedSpots.add(boxPos);
+        boxPos = null;
+        placeAttempts++;
+        if (placeAttempts >= 4) { fail(client, Ui.text("transfer.reason.place")); return; }
+        stateTicks = 0;
+    }
+
+    private BlockPos findPlaceSpot(LocalPlayer player) {
         var eye = player.getEyePosition();
         var origin = player.blockPosition();
         BlockPos best = null;
@@ -835,14 +939,26 @@ public final class TransferAutomation {
                     var pos = origin.offset(dx, dy, dz);
                     if (!level.isLoaded(pos)) continue;
                     if (pos.equals(origin) || pos.equals(origin.above())) continue;
+                    if (triedSpots.contains(pos)) continue;
                     if (!level.getBlockState(pos).isAir() || !level.getBlockState(pos.above()).isAir()) continue;
                     if (!level.getFluidState(pos).isEmpty()) continue;
                     var support = pos.below();
                     var supportState = level.getBlockState(support);
                     if (!supportState.isFaceSturdy(level, support, Direction.UP)) continue;
-                    if (supportState.getBlock() instanceof net.minecraft.world.level.block.ChestBlock
-                            || supportState.getBlock() instanceof net.minecraft.world.level.block.BarrelBlock
-                            || supportState.getBlock() instanceof ShulkerBoxBlock) continue;
+                    if (supportState.hasBlockEntity()) continue;
+                    var supportBlock = supportState.getBlock();
+                    if (supportBlock instanceof ChestBlock || supportBlock instanceof BarrelBlock
+                            || supportBlock instanceof ShulkerBoxBlock || supportBlock instanceof CraftingTableBlock
+                            || supportBlock instanceof AnvilBlock || supportBlock instanceof GrindstoneBlock
+                            || supportBlock instanceof StonecutterBlock || supportBlock instanceof LoomBlock
+                            || supportBlock instanceof CartographyTableBlock
+                            || supportBlock instanceof SmithingTableBlock || supportBlock instanceof NoteBlock
+                            || supportBlock instanceof LeverBlock || supportBlock instanceof ButtonBlock
+                            || supportBlock instanceof DoorBlock || supportBlock instanceof TrapDoorBlock
+                            || supportBlock instanceof FenceGateBlock || supportBlock instanceof CakeBlock
+                            || supportBlock instanceof FlowerPotBlock || supportBlock instanceof ComposterBlock
+                            || supportBlock instanceof BellBlock || supportBlock instanceof RespawnAnchorBlock
+                            || supportBlock instanceof BedBlock || supportBlock instanceof SignBlock) continue;
                     double distance = eye.distanceTo(Vec3.atCenterOf(pos));
                     if (distance > 3.6 || distance >= bestDistance) continue;
                     bestDistance = distance;
@@ -857,6 +973,7 @@ public final class TransferAutomation {
         var player = client.player;
         if (boxPos == null) { fail(client, Ui.text("transfer.reason.break")); return; }
         if (!(level.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock)) {
+            stopDestroy(client);
             enter(State.PICKUP_BOX);
             return;
         }
@@ -869,6 +986,7 @@ public final class TransferAutomation {
         // decides when the shulker box is really gone.
         client.gameMode.continueDestroyBlock(boxPos, Direction.UP);
         if (!(level.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock)) {
+            stopDestroy(client);
             enter(State.PICKUP_BOX);
             return;
         }
@@ -876,7 +994,7 @@ public final class TransferAutomation {
     }
 
     private void tickPickup(Minecraft client, boolean afterWalk) {
-        if (hasBox(client.player, expectedBoxSignature)) {
+        if (countBoxInInventory(client.player, expectedBoxSignature) > expectedPreexisting) {
             boxPos = null;
             var key = sourceKey;
             highlight = new BlockPos(key.x(), key.y(), key.z());
@@ -901,12 +1019,13 @@ public final class TransferAutomation {
         if (stateTicks > 80) fail(client, Ui.text("transfer.reason.pickup"));
     }
 
-    private boolean hasBox(LocalPlayer player, String signature) {
+    private static int countBoxInInventory(LocalPlayer player, String signature) {
         var inventory = player.getInventory();
+        int count = 0;
         for (int i = 0; i < inventory.getContainerSize(); i++) {
-            if (signature.equals(TransferSupplyReader.signature(inventory.getItem(i)))) return true;
+            if (signature.equals(TransferSupplyReader.signature(inventory.getItem(i)))) count++;
         }
-        return false;
+        return count;
     }
 
     private void tickReturnBox(Minecraft client) {
@@ -1046,12 +1165,8 @@ public final class TransferAutomation {
         return plannerStack(stack);
     }
 
-    private static boolean hasEmptyHotbar(LocalPlayer player) {
-        var inventory = player.getInventory();
-        for (int i = 0; i < 9; i++) {
-            if (inventory.getItem(i).isEmpty()) return true;
-        }
-        return false;
+    private static void stopDestroy(Minecraft client) {
+        if (client.gameMode != null && client.gameMode.isDestroying()) client.gameMode.stopDestroyBlock();
     }
 
     private static void face(LocalPlayer player, BlockPos pos) {
@@ -1089,6 +1204,7 @@ public final class TransferAutomation {
             if (player.containerMenu != null && player.containerMenu != player.inventoryMenu) {
                 player.closeContainer();
             }
+            stopDestroy(client);
         }
         client.gui.hud.setOverlayMessage(Component.literal(text), false);
         System.getLogger("B23-CSA").log(error ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
@@ -1134,13 +1250,29 @@ public final class TransferAutomation {
 
         private boolean computeStandable(int x, int y2, int z) {
             double feet = y2 / 2.0;
-            int by = (int) Math.floor(feet + 1.0e-4);
-            var feetPos = new BlockPos(x, by, z);
-            if (!level.isLoaded(feetPos)) return false;
-            if (level.noCollision(new AABB(x + 0.25, feet - 0.06, z + 0.25, x + 0.75, feet, z + 0.75))) return false;
-            if (!level.noCollision(new AABB(x + 0.2, feet, z + 0.2, x + 0.8, feet + 1.8, z + 0.8))) return false;
+            int base = (int) Math.floor(feet + 1.0e-4);
+            if (!level.isLoaded(new BlockPos(x, base, z))) return false;
+            // Find a collision surface close to the node height, so carpets, snow layers and other
+            // non half-block floors can still be walked on.
+            double surface = Double.NaN;
+            double bestDiff = 0.26;
+            for (int by = base - 1; by <= base; by++) {
+                var cell = new BlockPos(x, by, z);
+                if (!level.isLoaded(cell)) continue;
+                var shape = level.getBlockState(cell).getCollisionShape(level, cell);
+                if (shape.isEmpty()) continue;
+                double top = by + shape.max(Direction.Axis.Y);
+                double diff = Math.abs(top - feet);
+                if (diff <= bestDiff) {
+                    bestDiff = diff;
+                    surface = top;
+                }
+            }
+            if (Double.isNaN(surface)) return false;
+            if (!level.noCollision(new AABB(x + 0.2, surface, z + 0.2, x + 0.8, surface + 1.8, z + 0.8))) return false;
+            int cellBase = (int) Math.floor(surface + 1.0e-4);
             for (int dy = 0; dy <= 1; dy++) {
-                var cell = new BlockPos(x, by + dy, z);
+                var cell = new BlockPos(x, cellBase + dy, z);
                 if (!level.getFluidState(cell).isEmpty()) return false;
                 BlockState state = level.getBlockState(cell);
                 if (state.getBlock() instanceof FireBlock || state.getBlock() instanceof CactusBlock
@@ -1153,6 +1285,12 @@ public final class TransferAutomation {
         private boolean computeHeadroom(int x, int y2, int z) {
             double feet = y2 / 2.0;
             return level.noCollision(new AABB(x + 0.2, feet + 1.8, z + 0.2, x + 0.8, feet + 3.2, z + 0.8));
+        }
+
+        @Override public boolean clearPath(int x, int y2From, int y2To, int z) {
+            double low = Math.min(y2From, y2To) / 2.0;
+            double high = Math.max(y2From, y2To) / 2.0;
+            return level.noCollision(new AABB(x + 0.2, low, z + 0.2, x + 0.8, high + 1.8, z + 0.8));
         }
 
         private static long key(int x, int y2, int z) {

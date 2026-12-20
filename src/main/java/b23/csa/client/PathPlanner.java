@@ -20,6 +20,9 @@ final class PathPlanner {
 
         /** Enough free space above the head to jump from this position. */
         boolean headroom(int x, int y2, int z);
+
+        /** The player body can move between these two feet heights inside this column (for drops). */
+        boolean clearPath(int x, int y2From, int y2To, int z);
     }
 
     record Node(int x, int y2, int z) {
@@ -62,6 +65,7 @@ final class PathPlanner {
                     int ny2 = current.node().y2() + dy2;
                     if (!world.standable(nx, ny2, nz)) continue;
                     if (dy2 > 0 && !world.headroom(current.node().x(), current.node().y2(), current.node().z())) continue;
+                    if (dy2 < 0 && !world.clearPath(nx, ny2, current.node().y2(), nz)) continue;
                     int step = 10 + Math.abs(dy2) * 2;
                     int cost = known + step;
                     Node next = new Node(nx, ny2, nz);

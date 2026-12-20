@@ -43,6 +43,15 @@ public final class PathPlannerTest {
         drop4.floor(5, 10, 0, 124);
         check(drop4.find(new PathPlanner.Node(0, 132, 0), n -> n.x() == 10 && n.y2() == 124) == null,
                 "Drops of more than three blocks are avoided");
+        // a ledge in the drop column blocks the fall even though the landing spot itself is clear
+        var blockedDrop = new MapWorld();
+        blockedDrop.floor(0, 0, 0, 132);
+        blockedDrop.floor(1, 1, 0, 128);
+        check(blockedDrop.find(new PathPlanner.Node(0, 132, 0), n -> n.x() == 1 && n.y2() == 128) != null,
+                "Unobstructed two-block drop works");
+        blockedDrop.wall(1, 66, 0);
+        check(blockedDrop.find(new PathPlanner.Node(0, 132, 0), n -> n.x() == 1 && n.y2() == 128) == null,
+                "A block in the drop column stops the fall path");
 
         // walking around a wall
         var wall = new MapWorld();
@@ -102,6 +111,15 @@ public final class PathPlannerTest {
         @Override public boolean headroom(int x, int y2, int z) {
             double feet = y2 / 2.0;
             for (int by = (int) Math.floor(feet); by <= (int) Math.floor(feet + 3.0); by++) {
+                if (solids.contains(pos(x, by, z))) return false;
+            }
+            return true;
+        }
+
+        @Override public boolean clearPath(int x, int y2From, int y2To, int z) {
+            double low = Math.min(y2From, y2To) / 2.0;
+            double high = Math.max(y2From, y2To) / 2.0;
+            for (int by = (int) Math.floor(low); by <= (int) Math.floor(high + 1.8); by++) {
                 if (solids.contains(pos(x, by, z))) return false;
             }
             return true;
