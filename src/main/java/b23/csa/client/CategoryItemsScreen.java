@@ -1,7 +1,6 @@
 package b23.csa.client;
 
 import b23.csa.storage.CatalogStore;
-import b23.csa.storage.ChestKey;
 import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
@@ -19,7 +18,7 @@ final class CategoryItemsScreen extends Screen {
     private final BooleanSupplier valid;
     private final Runnable back;
     private List<String> items = List.of();
-    private List<ChestKey> chests = List.of();
+    private List<CatalogStore.BoundChest> chests = List.of();
     private Component status;
     private int statusColor;
     private int page, cols, rows, pageSize, cellW, left, top, inner, footer, gridTop;

@@ -1,7 +1,6 @@
 package b23.csa.client;
 
 import b23.csa.storage.CatalogStore;
-import b23.csa.storage.ChestKey;
 import java.io.IOException;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -17,7 +16,7 @@ final class CategoryChestsScreen extends Screen {
     private final String category;
     private final BooleanSupplier valid;
     private final Runnable back;
-    private List<ChestKey> chests = List.of();
+    private List<CatalogStore.BoundChest> chests = List.of();
     private Component status;
     private int statusColor;
     private int page, rows, left, top, inner, footer;
@@ -99,8 +98,10 @@ final class CategoryChestsScreen extends Screen {
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
     }
 
-    private static String position(ChestKey chest) {
-        return chest.dimension() + "  (" + chest.x() + ", " + chest.y() + ", " + chest.z() + ")";
+    private static String position(CatalogStore.BoundChest chest) {
+        var key = chest.key();
+        return ChestFlow.kindLabel(chest.kind()) + "  " + key.dimension() + "  ("
+                + key.x() + ", " + key.y() + ", " + key.z() + ")";
     }
 
     private void line(GuiGraphicsExtractor graphics, String value, int y, int color) {

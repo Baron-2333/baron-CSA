@@ -42,20 +42,32 @@ public final class CatalogStoreTest {
         var chestA = new b23.csa.storage.ChestKey("minecraft:overworld", 10, 64, -3);
         var chestB = new b23.csa.storage.ChestKey("minecraft:overworld", 11, 64, -3);
         var chestC = new b23.csa.storage.ChestKey("minecraft:overworld", 12, 64, -3);
+        var boundA = new CatalogStore.BoundChest(chestA, "chest");
+        var boundB = new CatalogStore.BoundChest(chestB, "double_chest");
+        var boundC = new CatalogStore.BoundChest(chestC, "barrel");
         check(reopened.chests("仓库一", "原木").isEmpty(), "No chests initially");
-        check(reopened.addChests("仓库一", "原木", List.of(chestA, chestB, chestA)) == 2, "Duplicate chests skipped");
-        check(reopened.chests("仓库一", "原木").equals(List.of(chestA, chestB)), "Chest order and values persist");
-        check(reopened.addChests("仓库一", "原木", List.of(chestB)) == 0, "Adding an existing chest adds nothing");
-        check(reopened.addChests("仓库一", "木板", List.of(chestB, chestC)) == 2, "Binding to another category moves the shared chest");
-        check(reopened.chests("仓库一", "原木").equals(List.of(chestA))
-                && reopened.chests("仓库一", "木板").equals(List.of(chestB, chestC)),
+        check(reopened.addChests("仓库一", "原木", List.of(boundA, boundB, boundA)) == 2, "Duplicate chests skipped");
+        check(reopened.chests("仓库一", "原木").equals(List.of(boundA, boundB)), "Chest kinds and order persist");
+        check(reopened.addChests("仓库一", "原木", List.of(boundB)) == 0, "Adding an existing chest adds nothing");
+        check(reopened.addChests("仓库一", "木板", List.of(boundB, boundC)) == 2, "Binding to another category moves the shared chest");
+        check(reopened.chests("仓库一", "原木").equals(List.of(boundA))
+                && reopened.chests("仓库一", "木板").equals(List.of(boundB, boundC)),
                 "A chest belongs to one category per region");
-        check(new CatalogStore(root).chests("仓库一", "木板").equals(List.of(chestB, chestC))
+        check(reopened.chests("仓库一", "木板").get(0).kind().equals("double_chest"), "Chest kind remembered");
+        check(new CatalogStore(root).chests("仓库一", "木板").equals(List.of(boundB, boundC))
                 && Files.isRegularFile(root.resolve("b23-csa/category-chests.properties")), "Chests reload from disk");
+        var shulker = new b23.csa.storage.ChestKey("minecraft:overworld", 5, 70, 5);
+        check(reopened.addChests("仓库一", "木板", List.of(new CatalogStore.BoundChest(shulker, "shulker_box"))) == 1,
+                "Shulker boxes can be stored");
+        check(reopened.chests("仓库一", "木板").get(2).kind().equals("shulker_box"), "Shulker kind persisted");
         boolean unknown = false;
-        try { reopened.addChests("仓库一", "不存在", List.of(chestA)); }
+        try { reopened.addChests("仓库一", "不存在", List.of(boundA)); }
         catch (IllegalArgumentException expected) { unknown = true; }
         check(unknown, "Unknown category rejects chests");
+        boolean badKind = false;
+        try { reopened.addChests("仓库一", "木板", List.of(new CatalogStore.BoundChest(shulker, "furnace"))); }
+        catch (IllegalArgumentException expected) { badKind = true; }
+        check(badKind, "Unknown container kinds rejected");
         System.out.println("PASS: warehouse category catalog storage");
     }
 

@@ -21,6 +21,8 @@ import java.util.regex.Pattern;
 /** Per-region item categories and their item lists, stored in one world's save directory. */
 public final class CatalogStore {
     public record Category(String name, int itemCount) {}
+    /** A stored chest with its container type id (chest, double_chest, barrel, shulker_box, container). */
+    public record BoundChest(ChestKey key, String kind) {}
 
     private record Key(String region, String category) {}
 
@@ -85,7 +87,7 @@ public final class CatalogStore {
         return added;
     }
 
-    public List<ChestKey> chests(String region, String category) throws IOException {
+    public List<BoundChest> chests(String region, String category) throws IOException {
         return readChests().getOrDefault(key(region, category), List.of());
     }
 
@@ -93,37 +95,60 @@ public final class CatalogStore {
      * Binds chests to the category. Chests already bound to another category of the same region are moved here.
      * Returns how many chests were newly added to this category.
      */
-    public int addChests(String region, String category, Collection<ChestKey> chests) throws IOException {
+    public int addChests(String region, String category, Collection<BoundChest> chests) throws IOException {
+        return addChests(region, category, chests, List.of());
+    }
+
+    /**
+     * Same as {@link #addChests(String, String, Collection)}, additionally retiring the given alias keys
+     * (for example the other half of a double chest).
+     */
+    public int addChests(String region, String category, Collection<BoundChest> chests,
+                         Collection<ChestKey> aliases) throws IOException {
         Key target = key(region, category);
         if (!read().containsKey(target)) throw new IllegalArgumentException("Unknown category");
-        var requested = new java.util.LinkedHashSet<ChestKey>();
-        for (ChestKey chest : chests) requested.add(Objects.requireNonNull(chest, "chest"));
-        var entries = readChests();
-        var current = new ArrayList<>(entries.getOrDefault(target, List.of()));
-        int added = 0;
-        for (ChestKey chest : requested) {
-            if (!current.contains(chest)) {
-                current.add(chest);
-                added++;
-            }
+        var requestedByKey = new LinkedHashMap<ChestKey, BoundChest>();
+        for (BoundChest chest : chests) {
+            Objects.requireNonNull(chest, "chest");
+            Objects.requireNonNull(chest.key(), "chest key");
+            if (!KINDS.contains(chest.kind())) throw new IllegalArgumentException("Invalid chest kind: " + chest.kind());
+            requestedByKey.put(chest.key(), chest);
         }
-        boolean moved = false;
+        var requested = List.copyOf(requestedByKey.values());
+        var removal = new java.util.HashSet<ChestKey>(requestedByKey.keySet());
+        removal.addAll(aliases);
+        var entries = readChests();
+        List<BoundChest> currentTarget = entries.getOrDefault(target, List.of());
+        int added = 0;
+        for (BoundChest chest : requested) {
+            boolean present = currentTarget.stream().anyMatch(item ->
+                    item.key().equals(chest.key()) && item.kind().equals(chest.kind()));
+            if (!present) added++;
+        }
+        boolean changed = false;
         for (var entry : new ArrayList<>(entries.entrySet())) {
             if (entry.getKey().equals(target) || !entry.getKey().region().equals(target.region())) continue;
-            var remaining = new ArrayList<>(entry.getValue());
-            if (remaining.removeIf(requested::contains)) {
-                entries.put(entry.getKey(), List.copyOf(remaining));
-                moved = true;
+            var remaining = entry.getValue().stream().filter(item -> !removal.contains(item.key())).toList();
+            if (remaining.size() != entry.getValue().size()) {
+                entries.put(entry.getKey(), remaining);
+                changed = true;
             }
         }
         if (added > 0) {
-            entries.put(target, List.copyOf(current));
-            writeChests(entries);
-        } else if (moved) {
-            writeChests(entries);
+            var merged = new ArrayList<BoundChest>();
+            for (BoundChest item : entries.getOrDefault(target, List.of())) {
+                if (!removal.contains(item.key())) merged.add(item);
+            }
+            merged.addAll(requested);
+            entries.put(target, List.copyOf(merged));
+            changed = true;
         }
+        if (changed) writeChests(entries);
         return added;
     }
+
+    private static final java.util.Set<String> KINDS =
+            java.util.Set.of("chest", "double_chest", "barrel", "shulker_box", "container");
 
     private Key key(String region, String category) {
         return new Key(checkedName(region, "Region"), checkedName(category, "Category"));
@@ -172,19 +197,20 @@ public final class CatalogStore {
         store(values, "B23-CSA warehouse category catalog", file, "catalog-");
     }
 
-    private Map<Key, List<ChestKey>> readChests() throws IOException {
+    private Map<Key, List<BoundChest>> readChests() throws IOException {
         var values = new Properties();
-        var entries = new LinkedHashMap<Key, List<ChestKey>>();
+        var entries = new LinkedHashMap<Key, List<BoundChest>>();
         try (var reader = Files.newBufferedReader(chestFile, StandardCharsets.UTF_8)) {
             values.load(reader);
             for (String rawKey : values.stringPropertyNames()) {
                 Key key = decodeKey(rawKey);
-                var chests = new ArrayList<ChestKey>();
+                var chests = new ArrayList<BoundChest>();
                 String value = values.getProperty(rawKey).strip();
                 if (!value.isEmpty()) {
                     for (String raw : value.split(";", -1)) {
-                        ChestKey chest = ChestKey.decode(raw.strip());
-                        if (chests.contains(chest)) throw new IllegalArgumentException("Duplicate chest position");
+                        BoundChest chest = decodeChest(raw.strip());
+                        boolean duplicate = chests.stream().anyMatch(item -> item.key().equals(chest.key()));
+                        if (duplicate) throw new IllegalArgumentException("Duplicate chest position");
                         chests.add(chest);
                     }
                 }
@@ -198,12 +224,24 @@ public final class CatalogStore {
         return entries;
     }
 
-    private void writeChests(Map<Key, List<ChestKey>> entries) throws IOException {
+    private static BoundChest decodeChest(String raw) {
+        String[] fields = raw.split(",", -1);
+        if (fields.length == 4) return new BoundChest(ChestKey.decode(raw), "container");
+        if (fields.length != 5) throw new IllegalArgumentException("Invalid chest entry");
+        String kind = fields[4];
+        if (!KINDS.contains(kind)) throw new IllegalArgumentException("Invalid chest kind");
+        String key = String.join(",", fields[0], fields[1], fields[2], fields[3]);
+        return new BoundChest(ChestKey.decode(key), kind);
+    }
+
+    private void writeChests(Map<Key, List<BoundChest>> entries) throws IOException {
         var values = new Properties();
         for (var entry : entries.entrySet()) {
             if (entry.getValue().isEmpty()) continue;
             var encoded = new ArrayList<String>();
-            for (ChestKey chest : entry.getValue()) encoded.add(chest.encode());
+            for (BoundChest chest : entry.getValue()) {
+                encoded.add(chest.key().encode() + "," + chest.kind());
+            }
             values.setProperty(encodedKey(entry.getKey()), String.join(";", encoded));
         }
         store(values, "B23-CSA warehouse category chests", chestFile, "category-chests-");

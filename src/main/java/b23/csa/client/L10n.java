@@ -77,11 +77,11 @@ final class L10n {
             Map.entry("chests.count", "Bound chests: %s"),
             Map.entry("chests.empty", "No chests yet. Click Add chests and pick them in game."),
             Map.entry("chests.read_error", "Could not read the chests. See latest.log."),
-            Map.entry("chest.hint", "Aim at a chest, click left or right to add · Esc finishes"),
-            Map.entry("chest.no_chest", "Aim at a chest first."),
-            Map.entry("chest.exists", "This chest is already in this category."),
+            Map.entry("chest.hint", "Aim at a chest, barrel or shulker box, click left/right to add · Esc finishes"),
+            Map.entry("chest.no_chest", "Aim at a chest, barrel or shulker box first."),
+            Map.entry("chest.exists", "Already in this category: %s %s"),
             Map.entry("chest.write_error", "Could not save the chest. See latest.log."),
-            Map.entry("chest.added", "Chest added: %s (%s total) · Esc finishes"),
+            Map.entry("chest.added", "Added: %s %s (%s total) · Esc finishes"),
             Map.entry("chest.added_done", "Added %s chests"),
             Map.entry("chest.none", "No chests added."),
             Map.entry("home.warehouses", "Warehouses"),
@@ -91,7 +91,14 @@ final class L10n {
             Map.entry("home.no_items", "No items"),
             Map.entry("home.no_categories", "This warehouse has no categories yet. Click Manage categories."),
             Map.entry("home.empty_title", "No warehouse regions yet"),
-            Map.entry("home.empty_line", "Click New warehouse, name it, then pick two corners with left or right click."));
+            Map.entry("home.empty_line", "Click New warehouse, name it, then pick two corners with left or right click."),
+            Map.entry("chest.kind.chest", "Chest"),
+            Map.entry("chest.kind.double_chest", "Large chest (double)"),
+            Map.entry("chest.kind.barrel", "Barrel"),
+            Map.entry("chest.kind.shulker_box", "Shulker box"),
+            Map.entry("chest.kind.container", "Container"),
+            Map.entry("chest.aim", "Target: %s %s · click left/right to add · Esc finishes"),
+            Map.entry("chest.aim_bound", "Target: %s %s (already in this category) · Esc finishes"));
 
     private static final Map<String, String> ZH = Map.ofEntries(
             Map.entry("warehouse.title", "B23-CSA 仓库"),
@@ -164,11 +171,11 @@ final class L10n {
             Map.entry("chests.count", "已绑定箱子：%s 个"),
             Map.entry("chests.empty", "还没有绑定箱子，点「添加箱子」在游戏里选择。"),
             Map.entry("chests.read_error", "读取箱子失败，请查看 latest.log。"),
-            Map.entry("chest.hint", "对准箱子按左键或右键添加 · Esc 完成"),
-            Map.entry("chest.no_chest", "请对准箱子再点击。"),
-            Map.entry("chest.exists", "该箱子已在此分类中。"),
+            Map.entry("chest.hint", "对准箱子、木桶或潜影盒按左键或右键添加 · Esc 完成"),
+            Map.entry("chest.no_chest", "请对准箱子、木桶或潜影盒再点击。"),
+            Map.entry("chest.exists", "已在此分类中：%s %s"),
             Map.entry("chest.write_error", "保存箱子失败，请查看 latest.log。"),
-            Map.entry("chest.added", "已添加箱子：%s（共 %s 个） · Esc 完成"),
+            Map.entry("chest.added", "已添加：%s %s（共 %s 个） · Esc 完成"),
             Map.entry("chest.added_done", "已添加 %s 个箱子"),
             Map.entry("chest.none", "未添加箱子。"),
             Map.entry("home.warehouses", "仓库列表"),
@@ -178,7 +185,14 @@ final class L10n {
             Map.entry("home.no_items", "暂无物品"),
             Map.entry("home.no_categories", "这个仓库还没有分类，点「管理分类」创建。"),
             Map.entry("home.empty_title", "还没有仓库区域"),
-            Map.entry("home.empty_line", "点右上角「新建仓库」，输入名称后在游戏里用左键或右键点选两个角点。"));
+            Map.entry("home.empty_line", "点右上角「新建仓库」，输入名称后在游戏里用左键或右键点选两个角点。"),
+            Map.entry("chest.kind.chest", "箱子"),
+            Map.entry("chest.kind.double_chest", "大箱子（双箱）"),
+            Map.entry("chest.kind.barrel", "木桶"),
+            Map.entry("chest.kind.shulker_box", "潜影盒"),
+            Map.entry("chest.kind.container", "容器"),
+            Map.entry("chest.aim", "目标：%s %s · 左键或右键添加 · Esc 完成"),
+            Map.entry("chest.aim_bound", "目标：%s %s（已在当前分类） · Esc 完成"));
 
     private L10n() {}
 
