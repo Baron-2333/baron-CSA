@@ -207,7 +207,7 @@ public final class TransferAutomation {
 
     private void tickSortReplan(Minecraft client) {
         if (cancelRequested) { finishCancelled(client); return; }
-        if (stateTicks == 1) TransferSupplyReader.requestSort(client, sortBindings, sortOutput, bounds.dimension(), inventory -> {
+        if (stateTicks == 1) TransferSupplyReader.requestSort(client, sortBindings, sortOutput, bounds, inventory -> {
             if (current != this || state != State.SORT_REPLAN) return;
             if (cancelRequested) { finishCancelled(client); return; }
             if (inventory == null) { fail(client, Ui.text("transfer.reason.failed")); return; }

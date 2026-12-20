@@ -12,6 +12,7 @@ import java.util.function.BiPredicate;
 
 /** Plans wrong-category transfers against shared destination capacity, without touching any slots. */
 final class WarehouseSort {
+    /** A null category means an unbound, mixed-storage container. */
     record Box(ChestKey key, String category, Map<String, Integer> stock, WarehouseOrder.OutputRoom room) {}
     record Move(ChestKey from, ChestKey to, List<WarehouseOrder.Line> items) {}
     record Plan(List<Move> moves, long left) {}
@@ -31,32 +32,38 @@ final class WarehouseSort {
         }));
         var available = new LinkedHashMap<ChestKey, Capacity>();
         for (var box : boxes) if (box.room() != null) available.put(box.key(), new Capacity(box.room()));
-        var moves = new LinkedHashMap<Pair, List<WarehouseOrder.Line>>();
+        var moves = new LinkedHashMap<Pair, Map<String, Integer>>();
         long left = 0;
         for (var source : boxes) {
             if (!available.containsKey(source.key())) continue;
             for (var stack : new java.util.TreeMap<>(source.stock()).entrySet()) {
                 var item = stack.getKey();
-                if (rules.getOrDefault(source.category(), Set.of()).contains(item)) continue;
                 var target = owner.get(item);
+                if (source.category() == null ? target == null : rules.getOrDefault(source.category(), Set.of()).contains(item)) continue;
                 int remaining = stack.getValue();
-                if (target != null && !ambiguous.contains(item)) {
-                    for (var dest : boxes) {
-                        var capacity = available.get(dest.key());
-                        if (capacity == null || !target.equals(dest.category()) || !eligible.test(source.key(), dest.key())) continue;
-                        int amount = capacity.reserve(item, remaining, limit.applyAsInt(item));
-                        if (amount > 0) {
-                            moves.computeIfAbsent(new Pair(source.key(), dest.key()), ignored -> new ArrayList<>())
-                                    .add(new WarehouseOrder.Line(item, amount));
-                            remaining -= amount;
+                if (!ambiguous.contains(item)) {
+                    int stackLimit = limit.applyAsInt(item);
+                    // Search every eligible destination's compatible stacks before reserving any new slot.
+                    for (int pass = 0; pass < 2 && remaining > 0; pass++) {
+                        for (var dest : boxes) {
+                            var capacity = available.get(dest.key());
+                            if (capacity == null || source.key().equals(dest.key()) || !java.util.Objects.equals(target, dest.category())
+                                    || !eligible.test(source.key(), dest.key())) continue;
+                            int amount = capacity.reserve(item, remaining, stackLimit, pass == 1);
+                            if (amount > 0) {
+                                moves.computeIfAbsent(new Pair(source.key(), dest.key()), ignored -> new LinkedHashMap<>())
+                                        .merge(item, amount, Integer::sum);
+                                remaining -= amount;
+                            }
+                            if (remaining == 0) break;
                         }
-                        if (remaining == 0) break;
                     }
                 }
                 left += remaining;
             }
         }
-        return new Plan(moves.entrySet().stream().map(e -> new Move(e.getKey().from(), e.getKey().to(), List.copyOf(e.getValue())))
+        return new Plan(moves.entrySet().stream().map(e -> new Move(e.getKey().from(), e.getKey().to(),
+                e.getValue().entrySet().stream().map(item -> new WarehouseOrder.Line(item.getKey(), item.getValue())).toList()))
                 .toList(), left);
     }
 
@@ -65,10 +72,11 @@ final class WarehouseSort {
         final Map<String, Long> partial;
         Capacity(WarehouseOrder.OutputRoom room) { slots = room.freeSlots(); partial = new HashMap<>(room.partialRoom()); }
 
-        int reserve(String item, int requested, int limit) {
+        int reserve(String item, int requested, int limit, boolean allowNewSlots) {
             if (limit < 1) return 0;
             long existing = partial.getOrDefault(item, 0L);
-            int picked = (int) Math.min(requested, existing + (long) slots * limit);
+            int picked = (int) Math.min(requested, existing + (allowNewSlots ? (long) slots * limit : 0));
+            if (picked == 0) return 0;
             long fromNew = Math.max(0, picked - existing);
             int used = (int) ((fromNew + limit - 1) / limit);
             slots -= used;

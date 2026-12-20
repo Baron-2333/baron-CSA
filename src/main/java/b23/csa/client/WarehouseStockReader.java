@@ -133,12 +133,23 @@ final class WarehouseStockReader {
     /** Refresh discovered sources on the server for each trip; no dynamic binding is persisted. */
     static List<CatalogStore.BoundChest> sourceBindings(IntegratedServer server, List<CatalogStore.BoundChest> bindings,
                                                          WarehouseRegion region, String dimension, CatalogStore.BoundChest output) {
-        if (!region.dimension().equals(dimension)) return bindings;
+        return combinedBindings(bindings, region, dimension, output, sourceArea(server, region, dimension));
+    }
+
+    static List<CatalogStore.BoundChest> mixedBindings(IntegratedServer server, List<CatalogStore.BoundChest> bindings,
+                                                       WarehouseRegion region, CatalogStore.BoundChest output) {
+        var dimension = region.dimension();
+        return mixedBindings(bindings, region, dimension, output, sourceArea(server, region, dimension));
+    }
+
+    private static Map<ChestKey, ContainerLookup.Found> sourceArea(IntegratedServer server, WarehouseRegion region,
+                                                                  String dimension) {
+        if (!region.dimension().equals(dimension)) return Map.of();
         var bounds = WarehouseScanBounds.of(region);
-        if (!bounds.supported()) return bindings;
+        if (!bounds.supported()) return Map.of();
         var dim = Identifier.tryParse(dimension);
         var level = dim == null ? null : server.getLevel(ResourceKey.create(Registries.DIMENSION, dim));
-        if (level == null) return bindings;
+        if (level == null) return Map.of();
         var candidates = new java.util.LinkedHashMap<ChestKey, ContainerLookup.Found>();
         visitArea(level, region, bounds, (pos, state) -> {
             if (state.getBlock() instanceof ShulkerBoxBlock) return;
@@ -146,7 +157,7 @@ final class WarehouseStockReader {
             if (found != null && (found.other() == null || inside(region, found.other()) && inside(region, position(found.key())))
                     && mixedAccessible(level, found)) candidates.putIfAbsent(found.key(), found);
         });
-        return combinedBindings(bindings, region, dimension, output, candidates);
+        return candidates;
     }
 
     private static boolean mixedAccessible(ServerLevel level, ContainerLookup.Found found) {
@@ -157,7 +168,16 @@ final class WarehouseStockReader {
 
     private static List<CatalogStore.BoundChest> combinedBindings(List<CatalogStore.BoundChest> bindings,
             WarehouseRegion region, String dimension, CatalogStore.BoundChest output, Map<ChestKey, ContainerLookup.Found> area) {
-        if (area.isEmpty() || !region.dimension().equals(dimension)) return bindings;
+        var mixed = mixedBindings(bindings, region, dimension, output, area);
+        if (mixed.isEmpty()) return bindings;
+        var merged = new java.util.ArrayList<>(bindings);
+        merged.addAll(mixed);
+        return List.copyOf(merged);
+    }
+
+    private static List<CatalogStore.BoundChest> mixedBindings(List<CatalogStore.BoundChest> bindings,
+            WarehouseRegion region, String dimension, CatalogStore.BoundChest output, Map<ChestKey, ContainerLookup.Found> area) {
+        if (area.isEmpty() || !region.dimension().equals(dimension)) return List.of();
         var known = new java.util.HashSet<ChestKey>();
         for (var binding : bindings) {
             if (binding.key().dimension().equals(dimension)) {
@@ -165,14 +185,14 @@ final class WarehouseStockReader {
                 known.add(binding.key());
             }
         }
-        var merged = new java.util.ArrayList<>(bindings);
+        var mixed = new java.util.ArrayList<CatalogStore.BoundChest>();
         for (var found : area.values()) {
             var second = found.other() == null ? null : new ChestKey(dimension, found.other().getX(), found.other().getY(), found.other().getZ());
             if (known.contains(found.key()) || known.contains(second)
                     || !WarehouseScanBounds.mixedSource(region, found.key(), second, output == null ? null : output.key())) continue;
-            merged.add(new CatalogStore.BoundChest(found.key(), found.kind().id()));
+            mixed.add(new CatalogStore.BoundChest(found.key(), found.kind().id()));
         }
-        return List.copyOf(merged);
+        return List.copyOf(mixed);
     }
 
     private static int visitArea(ServerLevel level, WarehouseRegion region, WarehouseScanBounds bounds,

@@ -171,6 +171,10 @@ final class WarehouseScreen extends Screen {
         if (scanning || checkingOrder || readFailed || selectedBounds == null) return;
         var region = selected;
         var bounds = selectedBounds;
+        if (!WarehouseScanBounds.of(bounds).supported()) {
+            sortNotice(Ui.text("scan.too_large", WarehouseScanBounds.MAX_CHUNKS));
+            return;
+        }
         var clientLevel = minecraft.level;
         if (clientLevel == null || !bounds.dimension().equals(clientLevel.dimension().identifier().toString())) {
             sortNotice(Ui.text("transfer.unavailable"));
@@ -191,7 +195,7 @@ final class WarehouseScreen extends Screen {
         long check = ++orderCheck;
         sortNotice(Ui.text("sort.checking"));
         refreshOrderConfirm();
-        TransferSupplyReader.requestSort(minecraft, List.copyOf(classified), output, bounds.dimension(), snapshot -> {
+        TransferSupplyReader.requestSort(minecraft, List.copyOf(classified), output, bounds, snapshot -> {
             if (check != orderCheck) return;
             checkingOrder = false;
             if (minecraft.gui.screen() != this || !valid.getAsBoolean() || tab != Tab.STOCK || minecraft.level != clientLevel
