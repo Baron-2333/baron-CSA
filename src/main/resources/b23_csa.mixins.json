@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "package": "b23.csa.mixin",
+  "client": [
+    "KeyboardHandlerMixin",
+    "LevelExtractorMixin",
+    "MinecraftMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "compatibilityLevel": "JAVA_25"
+}

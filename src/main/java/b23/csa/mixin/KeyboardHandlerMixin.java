@@ -1,0 +1,34 @@
+package b23.csa.mixin;
+
+import b23.csa.client.EscapeHold;
+import b23.csa.client.GameBindings;
+import b23.csa.client.RegionFlow;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyboardHandler;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.input.KeyEvent;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+@Mixin(value = KeyboardHandler.class, remap = false)
+abstract class KeyboardHandlerMixin {
+    @Unique private final EscapeHold b23csa$escapeHold = new EscapeHold();
+
+    @Inject(method = "keyPress(JILnet/minecraft/client/input/KeyEvent;)V", at = @At("HEAD"), cancellable = true, remap = false)
+    private void b23csa$openWarehouse(long window, int action, KeyEvent event, CallbackInfo callback) {
+        boolean escape = event.key() == InputConstants.KEY_ESCAPE;
+        boolean open = action == InputConstants.PRESS && event.key() == InputConstants.KEY_F8
+                && RegionFlow.plainModifiers(event.modifiers());
+        if (!escape && !open) return;
+        Minecraft client = Minecraft.getInstance();
+        if (window != client.getWindow().handle()) return;
+        if (escape) {
+            if (b23csa$escapeHold.handle(action, () -> RegionFlow.handle(client, true))) callback.cancel();
+        } else if (RegionFlow.handle(client, false) || GameBindings.open(client)) {
+            callback.cancel();
+        }
+    }
+}
