@@ -1,0 +1,121 @@
+package b23.csa.client;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+
+public final class PathPlannerTest {
+    public static void main(String[] args) {
+        // flat corridor
+        var flat = new MapWorld();
+        flat.floor(0, 10, 0, 128);
+        var path = flat.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 10);
+        check(path != null && path.size() == 11, "Straight line of 10 blocks");
+        check(path.get(0).equals(new PathPlanner.Node(0, 128, 0)) && path.get(10).equals(new PathPlanner.Node(10, 128, 0)),
+                "Path starts at the player and ends at the goal");
+        for (int i = 1; i < path.size(); i++) {
+            check(Math.abs(path.get(i).x() - path.get(i - 1).x()) + Math.abs(path.get(i).z() - path.get(i - 1).z()) == 1,
+                    "Each step is one horizontal block");
+        }
+
+        // one block up needs a jump and a clear ceiling above the lower side
+        var up = new MapWorld();
+        up.floor(0, 4, 0, 128);
+        up.floor(5, 10, 0, 130);
+        var climbed = up.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 10 && n.y2() == 130);
+        check(climbed != null && climbed.get(climbed.size() - 1).y2() == 130, "Climbing one block");
+        check(climbed.stream().anyMatch(n -> n.y2() == 130), "Path reaches the upper floor");
+        up.wall(4, 66, 0);
+        var blockedClimb = up.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 10 && n.y2() == 130);
+        check(blockedClimb == null, "No jumping when the ceiling above the step is too low");
+
+        // drops of 2 blocks are allowed, drops of 4 are not
+        var drop2 = new MapWorld();
+        drop2.floor(0, 4, 0, 130);
+        drop2.floor(5, 10, 0, 126);
+        var down = drop2.find(new PathPlanner.Node(0, 130, 0), n -> n.x() == 10 && n.y2() == 126);
+        check(down != null && down.get(down.size() - 1).y2() == 126, "Dropping two blocks");
+        var drop4 = new MapWorld();
+        drop4.floor(0, 4, 0, 132);
+        drop4.floor(5, 10, 0, 124);
+        check(drop4.find(new PathPlanner.Node(0, 132, 0), n -> n.x() == 10 && n.y2() == 124) == null,
+                "Drops of more than three blocks are avoided");
+
+        // walking around a wall
+        var wall = new MapWorld();
+        wall.floor(0, 4, 0, 128);
+        wall.floor(0, 4, 1, 128);
+        wall.floor(0, 4, 2, 128);
+        wall.wall(2, 64, 1);
+        var around = wall.find(new PathPlanner.Node(0, 128, 1), n -> n.x() == 4 && n.z() == 1);
+        check(around != null, "Path around a blocking block exists");
+        check(around.stream().noneMatch(n -> n.x() == 2 && n.z() == 1), "Path does not walk through the wall");
+        check(around.size() == 7, "Detour is four east plus one sidestep each way: " + around.size());
+
+        // enclosed target and non-standable start
+        var closed = new MapWorld();
+        closed.floor(0, 2, 0, 128);
+        check(closed.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 2 && n.y2() == 128) != null,
+                "Open path exists before closing it");
+        closed.wall(1, 64, 0);
+        check(closed.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 2) == null, "Enclosed goal is unreachable");
+        check(flat.find(new PathPlanner.Node(0, 0, 0), n -> n.x() == 10) == null, "A non-standable start is rejected");
+
+        // node budget
+        var longRow = new MapWorld();
+        longRow.floor(0, 200, 0, 128);
+        check(longRow.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 200, 50) == null,
+                "Giving up after the node budget");
+        check(longRow.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 200) != null, "Long paths work with enough budget");
+
+        System.out.println("PASS: A* path finding, step up/down rules, detours and limits");
+    }
+
+    private static void check(boolean pass, String reason) {
+        if (!pass) throw new AssertionError(reason);
+    }
+
+    /** Full-block test world: one walkable surface height per column plus solid blocks placed above it. */
+    static final class MapWorld implements PathPlanner.World {
+        private final Map<Long, Integer> ground = new HashMap<>();
+        private final Set<Long> solids = new HashSet<>();
+
+        void floor(int x1, int x2, int z, int y2) {
+            for (int x = x1; x <= x2; x++) ground.put(col(x, z), y2);
+        }
+
+        void wall(int x, int blockY, int z) { solids.add(pos(x, blockY, z)); }
+
+        @Override public boolean standable(int x, int y2, int z) {
+            Integer height = ground.get(col(x, z));
+            if (height == null || height != y2) return false;
+            double feet = y2 / 2.0;
+            for (int by = (int) Math.floor(feet); by <= (int) Math.floor(feet + 1.8); by++) {
+                if (solids.contains(pos(x, by, z))) return false;
+            }
+            return true;
+        }
+
+        @Override public boolean headroom(int x, int y2, int z) {
+            double feet = y2 / 2.0;
+            for (int by = (int) Math.floor(feet); by <= (int) Math.floor(feet + 3.0); by++) {
+                if (solids.contains(pos(x, by, z))) return false;
+            }
+            return true;
+        }
+
+        List<PathPlanner.Node> find(PathPlanner.Node start, Predicate<PathPlanner.Node> goal) {
+            return find(start, goal, 20_000);
+        }
+
+        List<PathPlanner.Node> find(PathPlanner.Node start, Predicate<PathPlanner.Node> goal, int budget) {
+            return PathPlanner.find(this, start, goal, n -> 0, budget);
+        }
+
+        private static long col(int x, int z) { return ((long) x << 32) ^ (z & 0xffffffffL); }
+        private static long pos(int x, int y, int z) { return ((long) x << 42) ^ ((long) y << 21) ^ (z & 0x1fffffL); }
+    }
+}

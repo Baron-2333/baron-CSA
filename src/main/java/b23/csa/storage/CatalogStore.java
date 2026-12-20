@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.regex.Pattern;
 
@@ -29,12 +30,15 @@ public final class CatalogStore {
     private record Key(String region, String category) {}
 
     private static final Pattern ITEM_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9/._-]+");
+    private static final java.util.Set<String> OUTPUT_KINDS = java.util.Set.of("chest", "double_chest", "barrel");
     private final Path file;
     private final Path chestFile;
+    private final Path outputFile;
 
     public CatalogStore(Path worldDirectory) {
         file = worldDirectory.resolve("b23-csa/catalog.properties");
         chestFile = worldDirectory.resolve("b23-csa/category-chests.properties");
+        outputFile = worldDirectory.resolve("b23-csa/output-chest.properties");
     }
 
     public static boolean validName(String input) {
@@ -184,6 +188,25 @@ public final class CatalogStore {
         return true;
     }
 
+    /** The container that collected items are delivered to for this warehouse, if one is chosen. */
+    public Optional<BoundChest> outputChest(String region) throws IOException {
+        String name = checkedName(region, "Region");
+        return Optional.ofNullable(readOutputChest().get(name));
+    }
+
+    /** Stores the output container of a warehouse. A shulker box or unknown kind is rejected. */
+    public void setOutputChest(String region, BoundChest chest) throws IOException {
+        String name = checkedName(region, "Region");
+        Objects.requireNonNull(chest, "chest");
+        Objects.requireNonNull(chest.key(), "chest key");
+        if (!OUTPUT_KINDS.contains(chest.kind())) {
+            throw new IllegalArgumentException("Invalid output chest kind: " + chest.kind());
+        }
+        var entries = readOutputChest();
+        entries.put(name, chest);
+        writeOutputChest(entries);
+    }
+
     /** Removes every category item list and chest binding that belongs to the region. */
     public boolean deleteRegion(String region) throws IOException {
         String name = checkedName(region, "Region");
@@ -198,7 +221,45 @@ public final class CatalogStore {
             writeChests(chests);
             changed = true;
         }
+        var outputs = readOutputChest();
+        if (outputs.remove(name) != null) {
+            writeOutputChest(outputs);
+            changed = true;
+        }
         return changed;
+    }
+
+    private Map<String, BoundChest> readOutputChest() throws IOException {
+        var values = new Properties();
+        var entries = new LinkedHashMap<String, BoundChest>();
+        try (var reader = Files.newBufferedReader(outputFile, StandardCharsets.UTF_8)) {
+            values.load(reader);
+            for (String rawKey : values.stringPropertyNames()) {
+                String region = checkedName(URLDecoder.decode(rawKey, StandardCharsets.UTF_8), "Region");
+                String raw = values.getProperty(rawKey).strip();
+                if (raw.isEmpty()) continue;
+                String[] fields = raw.split(",", -1);
+                if (fields.length != 5 || !OUTPUT_KINDS.contains(fields[4])) {
+                    throw new IllegalArgumentException("Invalid output chest entry");
+                }
+                String key = String.join(",", fields[0], fields[1], fields[2], fields[3]);
+                entries.put(region, new BoundChest(ChestKey.decode(key), fields[4]));
+            }
+        } catch (NoSuchFileException missing) {
+            return entries;
+        } catch (IllegalArgumentException broken) {
+            throw new IOException("Invalid output chest file", broken);
+        }
+        return entries;
+    }
+
+    private void writeOutputChest(Map<String, BoundChest> entries) throws IOException {
+        var values = new Properties();
+        for (var entry : entries.entrySet()) {
+            values.setProperty(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8),
+                    entry.getValue().key().encode() + "," + entry.getValue().kind());
+        }
+        store(values, "B23-CSA warehouse output chests", outputFile, "output-chest-");
     }
 
     private Key key(String region, String category) {

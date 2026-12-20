@@ -2,6 +2,7 @@ package b23.csa.client;
 
 import b23.csa.storage.CatalogStore;
 import b23.csa.storage.WarehouseRegions;
+import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 
@@ -28,6 +30,7 @@ final class WarehouseScreen extends Screen {
     private List<WarehouseRegions.Entry> regions = List.of();
     private List<CatalogStore.Category> categories = List.of();
     private List<CatalogStore.BoundChest> bindings = List.of();
+    private CatalogStore.BoundChest outputChest;
     private List<Map.Entry<String, Long>> inventory = List.of();
     private WarehouseStock stock;
     private Tab tab;
@@ -91,6 +94,7 @@ final class WarehouseScreen extends Screen {
         button(Ui.tr("region.create"), bodyX + bodyW - createW, controlsY, createW, this::newWarehouse);
         if (tab == Tab.STOCK) {
             if (!stockRequested && !bindings.isEmpty()) requestStock();
+            addOutputButton();
         } else if (naming) {
             addCategoryForm();
             return;
@@ -106,11 +110,65 @@ final class WarehouseScreen extends Screen {
     }
 
     private Button button(Component text, int bx, int by, int bw, Runnable action) {
+        return button(text, bx, by, bw, 20, action);
+    }
+
+    private Button button(Component text, int bx, int by, int bw, int bh, Runnable action) {
         return addRenderableWidget(Button.builder(text, source -> {
             if (minecraft.gui.screen() != this || !children().contains(source)) return;
             if (valid.getAsBoolean()) action.run();
             else minecraft.gui.setScreen(null);
-        }).bounds(bx, by, bw, 20).build());
+        }).bounds(bx, by, bw, bh).build());
+    }
+
+    private void addOutputButton() {
+        int bw = outputButtonWidth();
+        int by = y + (Layout.compact(h) ? 48 : 57);
+        Component label = outputChest == null ? Ui.tr("transfer.output_none")
+                : Ui.tr("transfer.output_coords", OutputChestFlow.position(outputChest.key()));
+        button(label, bodyX + bodyW - bw, by, bw, 18, this::chooseOutput);
+    }
+
+    private int outputButtonWidth() { return Math.min(bodyW, Math.min(170, Math.max(104, bodyW * 2 / 5))); }
+
+    private void chooseOutput() {
+        OutputChestFlow.begin(minecraft, catalog, selected, () -> minecraft.gui.setScreen(
+                new WarehouseScreen(store, catalog, valid, selected)));
+    }
+
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (super.mouseClicked(event, doubleClick)) return true;
+        if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
+        int index = stockIndexAt(event.x(), event.y());
+        if (index < 0) return false;
+        openTransfer(inventory.get(index));
+        return true;
+    }
+
+    private int stockIndexAt(double mx, double my) {
+        if (tab != Tab.STOCK || selected == null || readFailed || stock == null || pageSize == 0) return -1;
+        int cols = stockGrid.columns();
+        if (cols <= 0) return -1;
+        int cellW = stockGrid.cellWidth();
+        int cellH = stockGrid.cellHeight();
+        int gridX = bodyX + (bodyW - cols * cellW) / 2;
+        if (mx < gridX || my < rowsY) return -1;
+        int col = (int) ((mx - gridX) / cellW);
+        int row = (int) ((my - rowsY) / cellH);
+        if (col < 0 || col >= cols || row < 0 || row >= stockGrid.rows()) return -1;
+        int local = row * cols + col;
+        if (local >= pageSize) return -1;
+        double cellX = gridX + col * cellW;
+        double cellY = rowsY + row * cellH;
+        if (mx < cellX + 1 || my < cellY + 1 || mx >= cellX + cellW - 1 || my >= cellY + cellH - 1) return -1;
+        int index = page * pageSize + local;
+        return index < inventory.size() ? index : -1;
+    }
+
+    private void openTransfer(Map.Entry<String, Long> entry) {
+        if (!valid.getAsBoolean()) { minecraft.gui.setScreen(null); return; }
+        minecraft.gui.setScreen(new TransferQuantityScreen(catalog, selected, entry.getKey(), entry.getValue(),
+                outputChest, valid, () -> minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, selected))));
     }
 
     private void load() {
@@ -123,6 +181,7 @@ final class WarehouseScreen extends Screen {
             }
             categories = selected == null ? List.of() : catalog.categories(selected);
             bindings = selected == null ? List.of() : catalog.warehouseChests(selected);
+            outputChest = selected == null ? null : catalog.outputChest(selected).orElse(null);
         } catch (IOException failure) {
             log("Could not load warehouse dashboard", failure);
             readFailed = true;
@@ -298,7 +357,8 @@ final class WarehouseScreen extends Screen {
     private void drawStock(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         String summary = bindings.isEmpty() ? Ui.text("dashboard.no_boxes") : stockFailed ? Ui.text("dashboard.read_error")
                 : stock == null ? Ui.text("dashboard.reading") : Ui.text("dashboard.coverage", stock.loaded(), stock.unavailable());
-        line(g, summary, bodyX, y + (Layout.compact(h) ? 55 : 64), bodyW, RegionFlow.STATUS_COLOR);
+        int summaryWidth = Math.max(40, bodyW - outputButtonWidth() - 6);
+        line(g, summary, bodyX, y + (Layout.compact(h) ? 55 : 64), summaryWidth, RegionFlow.STATUS_COLOR);
         if (stock != null && stock.loaded() > 0 && inventory.isEmpty()) {
             line(g, Ui.text("dashboard.empty_boxes"), bodyX, rowsY + 6, bodyW, RegionFlow.STATUS_COLOR);
         }
