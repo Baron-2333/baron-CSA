@@ -108,15 +108,17 @@ final class L10n {
             Map.entry("chests.write_error", "Could not save the chests. See latest.log."),
             Map.entry("audit.settings", "Audit alerts"),
             Map.entry("audit.template", "Custom text (blank uses default)"),
-            Map.entry("audit.template_hint", "{items} inserts item names and counts."),
+            Map.entry("audit.template_hint", "{coords} shows the box coordinates."),
             Map.entry("audit.place", "Pick position"),
             Map.entry("audit.reset", "Reset"),
             Map.entry("audit.save", "Save"),
             Map.entry("audit.place_hint", "Click to place the alert · Esc to cancel"),
-            Map.entry("audit.example", "Dirt ×2"),
             Map.entry("audit.template_error", "Remove control characters from the alert text."),
             Map.entry("audit.settings_error", "Could not save alert settings."),
-            Map.entry("audit.mixed", "Unexpected items: %s"));
+            Map.entry("audit.issues", "Audit errors"),
+            Map.entry("audit.issue_count", "Affected boxes: %s"),
+            Map.entry("audit.issues_empty", "No audit errors found in this session."),
+            Map.entry("audit.wrong_items", "Unexpected items"));
 
     private static final Map<String, String> ZH = Map.ofEntries(
             Map.entry("warehouse.title", "B23-CSA 仓库"),
@@ -220,15 +222,17 @@ final class L10n {
             Map.entry("chests.write_error", "保存箱子数据失败，请查看 latest.log。"),
             Map.entry("audit.settings", "异常提示设置"),
             Map.entry("audit.template", "自定义提示文字（留空用默认）"),
-            Map.entry("audit.template_hint", "{items} 会替换为物品名和数量。"),
+            Map.entry("audit.template_hint", "{coords} 会替换为箱子坐标。"),
             Map.entry("audit.place", "预览并选位置"),
             Map.entry("audit.reset", "恢复默认"),
             Map.entry("audit.save", "保存"),
             Map.entry("audit.place_hint", "点击设置提示位置 · Esc 取消"),
-            Map.entry("audit.example", "泥土 ×2"),
             Map.entry("audit.template_error", "提示文字不能包含控制字符。"),
             Map.entry("audit.settings_error", "无法保存异常提示设置。"),
-            Map.entry("audit.mixed", "发现杂物：%s"));
+            Map.entry("audit.issues", "错误提示"),
+            Map.entry("audit.issue_count", "异常箱子：%s 个"),
+            Map.entry("audit.issues_empty", "本次进世界后尚未发现异常箱子。"),
+            Map.entry("audit.wrong_items", "错放的物品"));
 
     private L10n() {}
 

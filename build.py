@@ -73,7 +73,8 @@ def main():
                                 ("storage.WarehouseRegionTest", "regions"), ("client.RegionSelectionTest", "selection"),
                                 ("client.L10nTest", "l10n"), ("storage.CatalogStoreTest", "catalog"),
                                 ("client.ItemIndexTest", "itemindex"),
-                                ("client.AuditNoticeSettingsTest", "audit")):
+                                ("client.AuditNoticeSettingsTest", "audit"),
+                                ("client.AuditIssuesTest", "audit-issues")):
             run("java", jvm_tmp, "-cp", test_cp, "b23.csa." + test, work / directory)
 
         target = run("javap", "-s", "-classpath", game, "net.minecraft.client.KeyboardHandler",
@@ -102,6 +103,19 @@ def main():
                          r"net\.minecraft\.client\.DeltaTracker\);\s+descriptor: "
                          r"\(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;\)V", hud):
             raise RuntimeError("Missing 26.3 audit HUD injection target")
+        server_player = run("javap", "-s", "-classpath", game, "net.minecraft.server.level.ServerPlayer",
+                            capture_output=True, text=True, encoding="utf-8").stdout
+        if not re.search(r"void doCloseContainer\(\);\s+descriptor: \(\)V", server_player):
+            raise RuntimeError("Missing 26.3 server container close hook")
+        listener = run("javap", "-c", "-classpath", game, "net.minecraft.server.network.ServerGamePacketListenerImpl",
+                       capture_output=True, text=True, encoding="utf-8").stdout
+        block_use = listener.split("void handleUseItemOn(net.minecraft.network.protocol.game.ServerboundUseItemOnPacket);", 1)
+        invocation = ("// Method net/minecraft/server/level/ServerPlayerGameMode.useItemOn:"
+                      "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;"
+                      "Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;"
+                      "Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;")
+        if len(block_use) != 2 or block_use[1].split("\n  public ", 1)[0].count(invocation) != 1:
+            raise RuntimeError("Missing or ambiguous 26.3 block use call site")
         candidate = work / output.name
         run("jar", "--create", "--file", candidate, "-C", main_classes, ".", "-C", resources, ".")
         with ZipFile(candidate) as archive:

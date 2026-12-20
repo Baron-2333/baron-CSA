@@ -107,7 +107,7 @@ final class AuditNoticeScreen extends Screen {
             int promptY = mouseY < height / 2 ? height - 19 : 6;
             graphics.centeredText(font, title, width / 2, promptY, 0xFFFFFFFF);
             var preview = at(mouseX, mouseY);
-            AuditNoticeHud.draw(graphics, font, preview, AuditNoticeHud.text(preview, Ui.text("audit.example")));
+            AuditNoticeHud.draw(graphics, font, preview, preview.message("(-12, 64, 300)"));
         }
 
         @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {

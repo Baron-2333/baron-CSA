@@ -44,13 +44,9 @@ public final class AuditNoticeHud {
         settings = value;
     }
 
-    static void show(Minecraft client, ChestKey key, String items, long until) {
+    static void show(Minecraft client, ChestKey key, long until) {
         var placement = settings(client);
-        notice = new Notice(client.level, key, text(placement, items), until);
-    }
-
-    static String text(AuditNoticeSettings placement, String items) {
-        return placement.message(Ui.text("audit.mixed", "%s"), items);
+        notice = new Notice(client.level, key, placement.message(AuditIssues.position(key)), until);
     }
 
     static void clear(ClientLevel level, ChestKey key) {

@@ -10,14 +10,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.extract.LevelExtractor;
+import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.gizmos.GizmoStyle;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ShulkerBoxMenu;
@@ -31,129 +33,103 @@ import net.minecraft.world.phys.AABB;
 public final class ChestAudit {
     private static final long HIGHLIGHT_MS = 3000L;
 
-    private static final class Session {
-        final ClientLevel level;
-        final AbstractContainerScreen<?> screen;
-        final ContainerLookup.Found found;
-        final Set<String> allowed = new HashSet<>();
-        final Map<String, Integer> counts = new LinkedHashMap<>();
-
-        Session(ClientLevel level, AbstractContainerScreen<?> screen, ContainerLookup.Found found) {
-            this.level = level;
-            this.screen = screen;
-            this.found = found;
-        }
+    public interface TrackedMenus {
+        void b23csa$opened(AbstractContainerMenu before, BlockHitResult hit, ServerLevel level);
     }
+
+    public record Opened(IntegratedServer server, ContainerLookup.Found found) {}
 
     private record Highlight(ClientLevel level, ChestKey key, BlockPos other, long until) {}
 
-    private static Session session;
-    private static ContainerLookup.Found lastAimed;
-    private static ClientLevel lastAimedLevel;
+    private static final AuditIssues ISSUES = new AuditIssues();
+    private static IntegratedServer world;
     private static final List<Highlight> HIGHLIGHTS = new ArrayList<>();
 
     private ChestAudit() {}
 
+    static List<AuditIssues.Entry> issues(Minecraft client) {
+        return syncWorld(client) ? ISSUES.latest() : List.of();
+    }
+
+    private static boolean syncWorld(Minecraft client) {
+        var server = client.getSingleplayerServer();
+        if (server != null && server.isPublished()) server = null;
+        if (world != server) {
+            world = server;
+            ISSUES.clear();
+            HIGHLIGHTS.clear();
+            AuditNoticeHud.expire(null, Long.MAX_VALUE);
+        }
+        return world != null;
+    }
+
     public static void tick(Minecraft client) {
+        if (!syncWorld(client)) return;
         long now = System.currentTimeMillis();
         HIGHLIGHTS.removeIf(highlight -> now >= highlight.until() || highlight.level() != client.level);
         AuditNoticeHud.expire(client.level, now);
-        Screen screen = client.gui.screen();
-        AbstractContainerScreen<?> containerScreen = auditedScreen(screen);
-        if (session == null && screen == null && client.level != null) {
-            lastAimedLevel = client.level;
-            lastAimed = ContainerLookup.find(client.level, client.hitResult);
-        }
-        if (session != null) {
-            if (client.level != session.level) {
-                session = null;
-            } else if (containerScreen != session.screen) {
-                finish(client, session);
-                session = null;
-            } else {
-                scan(session);
-            }
-        }
-        if (session == null && containerScreen != null && client.level != null) {
-            start(client, containerScreen);
-        }
     }
 
-    private static AbstractContainerScreen<?> auditedScreen(Screen screen) {
-        if (!(screen instanceof AbstractContainerScreen<?> containerScreen)) return null;
-        AbstractContainerMenu menu = containerScreen.getMenu();
-        return menu instanceof ChestMenu || menu instanceof ShulkerBoxMenu ? containerScreen : null;
+    public static Opened capture(ServerLevel level, AbstractContainerMenu menu, BlockHitResult hit) {
+        if (!(level.getServer() instanceof IntegratedServer server) || server.isPublished()) return null;
+        if (!(menu instanceof ChestMenu) && !(menu instanceof ShulkerBoxMenu)) return null;
+        var found = ContainerLookup.find(level, hit);
+        return found == null ? null : new Opened(server, found);
     }
 
-    private static void start(Minecraft client, AbstractContainerScreen<?> screen) {
-        var server = client.getSingleplayerServer();
-        if (server == null || server.isPublished()) return;
-        var found = client.level == lastAimedLevel ? lastAimed : null;
-        if (found == null) found = ContainerLookup.find(client.level, client.hitResult);
-        if (found == null) return;
-        try {
-            var catalog = new CatalogStore(server.getWorldPath(LevelResource.ROOT));
-            var bindings = new ArrayList<CatalogStore.ChestBinding>();
-            bindings.addAll(catalog.findChest(found.key()));
-            if (bindings.isEmpty() && found.other() != null) {
-                bindings.addAll(catalog.findChest(ContainerLookup.key(client.level, found.other())));
-            }
-            if (bindings.isEmpty()) return;
-            var next = new Session(client.level, screen, found);
-            for (var binding : bindings) next.allowed.addAll(catalog.items(binding.region(), binding.category()));
-            scan(next);
-            session = next;
-        } catch (IOException failure) {
-            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not audit opened container", failure);
-        }
+    /** Called on the integrated server thread before vanilla removes the opened menu. */
+    public static void onClosed(ServerPlayer player, Opened opened, AbstractContainerMenu menu) {
+        if (opened.server().isPublished() || player.level().getServer() != opened.server()
+                || !player.level().dimension().identifier().toString().equals(opened.found().key().dimension())) return;
+        var counts = scan(menu);
+        Minecraft client = Minecraft.getInstance();
+        client.execute(() -> finish(client, opened, counts));
     }
 
-    private static void scan(Session current) {
-        var menu = current.screen.getMenu();
-        int size = Math.min(containerSlots(menu), menu.slots.size());
+    private static Map<String, Integer> scan(AbstractContainerMenu menu) {
+        int slots = menu instanceof ChestMenu chest ? chest.getRowCount() * 9 : 27;
+        int size = Math.min(slots, menu.slots.size());
         var counts = new LinkedHashMap<String, Integer>();
         for (int i = 0; i < size; i++) {
             var stack = menu.slots.get(i).getItem();
             if (stack.isEmpty()) continue;
             var id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-            if (id == null) continue;
-            counts.merge(id.toString(), stack.getCount(), Integer::sum);
+            if (id != null) counts.merge(id.toString(), stack.getCount(), Integer::sum);
         }
-        current.counts.clear();
-        current.counts.putAll(counts);
+        return counts;
     }
 
-    private static int containerSlots(AbstractContainerMenu menu) {
-        if (menu instanceof ChestMenu chest) return chest.getRowCount() * 9;
-        if (menu instanceof ShulkerBoxMenu) return 27;
-        return Math.max(0, menu.slots.size() - 36);
-    }
-
-    private static void finish(Minecraft client, Session completed) {
-        scan(completed);
-        var unexpected = completed.counts.keySet().stream().filter(id -> !completed.allowed.contains(id)).toList();
-        HIGHLIGHTS.removeIf(highlight -> highlight.level() == completed.level
-                && highlight.key().equals(completed.found.key()));
-        if (unexpected.isEmpty()) {
-            AuditNoticeHud.clear(completed.level, completed.found.key());
+    private static void finish(Minecraft client, Opened opened, Map<String, Integer> counts) {
+        if (!syncWorld(client) || world != opened.server()) return;
+        var found = opened.found();
+        var key = found.key();
+        var kind = found.kind().id();
+        Set<String> allowed = new HashSet<>();
+        try {
+            var catalog = new CatalogStore(world.getWorldPath(LevelResource.ROOT));
+            var bindings = catalog.findChest(key);
+            if (bindings.isEmpty() && found.other() != null) {
+                var other = found.other();
+                bindings = catalog.findChest(new ChestKey(key.dimension(), other.getX(), other.getY(), other.getZ()));
+            }
+            for (var binding : bindings) allowed.addAll(catalog.items(binding.region(), binding.category()));
+            if (bindings.isEmpty()) counts = Map.of();
+        } catch (IOException failure) {
+            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not audit opened container", failure);
             return;
         }
-        System.getLogger("B23-CSA").log(System.Logger.Level.INFO, "Container audit " + completed.found.kind().id()
-                + " (" + completed.found.key().x() + ", " + completed.found.key().y() + ", "
-                + completed.found.key().z() + ") counts=" + completed.counts + " unexpected=" + unexpected);
-        long until = System.currentTimeMillis() + HIGHLIGHT_MS;
-        HIGHLIGHTS.add(new Highlight(completed.level, completed.found.key(), completed.found.other(), until));
-        AuditNoticeHud.show(client, completed.found.key(), describe(unexpected, completed.counts), until);
-    }
-
-    private static String describe(List<String> ids, Map<String, Integer> counts) {
-        var text = new StringBuilder();
-        for (int i = 0; i < ids.size() && i < 5; i++) {
-            if (i > 0) text.append(", ");
-            text.append(ItemCatalog.displayName(ids.get(i))).append(" ×").append(counts.getOrDefault(ids.get(i), 0));
+        var unexpected = ISSUES.update(key, kind, counts, allowed);
+        HIGHLIGHTS.removeIf(highlight -> highlight.key().equals(key));
+        if (unexpected.isEmpty()) {
+            AuditNoticeHud.clear(client.level, key);
+            return;
         }
-        if (ids.size() > 5) text.append(" …");
-        return text.toString();
+        System.getLogger("B23-CSA").log(System.Logger.Level.INFO, "Container audit " + kind + " "
+                + key.dimension() + " " + AuditIssues.position(key) + " unexpected=" + unexpected);
+        if (client.level == null || !key.dimension().equals(client.level.dimension().identifier().toString())) return;
+        long until = System.currentTimeMillis() + HIGHLIGHT_MS;
+        HIGHLIGHTS.add(new Highlight(client.level, key, found.other(), until));
+        AuditNoticeHud.show(client, key, until);
     }
 
     /** Red outline for containers that were found with foreign items for three seconds after closing. */

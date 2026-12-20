@@ -8,7 +8,9 @@
     "LevelExtractorMixin",
     "MinecraftMixin",
     "MouseHandlerMixin",
-    "OptionsMixin"
+    "OptionsMixin",
+    "ServerGamePacketListenerMixin",
+    "ServerPlayerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

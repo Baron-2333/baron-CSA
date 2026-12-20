@@ -75,8 +75,8 @@ final class WarehouseScreen extends Screen {
         int topButtonY = top + 8;
         button("warehouse.close", left + inner - 60, topButtonY, 60, this::onClose);
         button("region.create", left + inner - 60 - 4 - 96, topButtonY, 96, this::newWarehouse);
-        button("audit.settings", left, contentTop + 20, leftW, () -> minecraft.gui.setScreen(
-                new AuditNoticeScreen(AuditNoticeHud.settings(minecraft), valid,
+        button("audit.issues", left, contentTop + 20, leftW, () -> minecraft.gui.setScreen(
+                new AuditIssuesScreen(ChestAudit.issues(minecraft), valid,
                         () -> minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, selected)))));
         if (!regions.isEmpty()) {
             button("home.manage", rightX + rightW - 96, top + 40, 96, this::manageCategories);

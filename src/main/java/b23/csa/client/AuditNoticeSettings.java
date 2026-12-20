@@ -57,8 +57,12 @@ record AuditNoticeSettings(double x, double y, String template) {
         }
     }
 
-    String message(String fallback, String items) {
-        return template.isBlank() ? String.format(fallback, items) : template.replace("{items}", items);
+    String message(String coordinates) {
+        if (template.isBlank()) return coordinates;
+        if (template.contains("{coords}") || template.contains("{items}")) {
+            return template.replace("{coords}", coordinates).replace("{items}", coordinates);
+        }
+        return template.strip() + " " + coordinates;
     }
 
     static int anchor(double fraction, int extent, int boxSize) {

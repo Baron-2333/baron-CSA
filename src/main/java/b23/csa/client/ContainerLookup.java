@@ -1,7 +1,7 @@
 package b23.csa.client;
 
 import b23.csa.storage.ChestKey;
-import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.BarrelBlock;
 import net.minecraft.world.level.block.Block;
@@ -26,7 +26,7 @@ final class ContainerLookup {
 
     private ContainerLookup() {}
 
-    static Found find(ClientLevel level, HitResult hit) {
+    static Found find(Level level, HitResult hit) {
         if (!(hit instanceof BlockHitResult blockHit) || hit.getType() != HitResult.Type.BLOCK) return null;
         BlockPos pos = blockHit.getBlockPos();
         if (!level.isLoaded(pos)) return null;
@@ -44,14 +44,15 @@ final class ContainerLookup {
                     || !ChestBlock.getConnectedBlockPos(neighbor, other).equals(pos)) return null;
             ChestKey first = key(level, pos);
             ChestKey second = key(level, neighbor);
-            return new Found(Kind.DOUBLE_CHEST, ChestKey.doubleChest(first, second), neighbor);
+            ChestKey canonical = ChestKey.doubleChest(first, second);
+            return new Found(Kind.DOUBLE_CHEST, canonical, canonical.equals(first) ? neighbor : pos);
         }
         if (block instanceof BarrelBlock) return new Found(Kind.BARREL, key(level, pos), null);
         if (block instanceof ShulkerBoxBlock) return new Found(Kind.SHULKER_BOX, key(level, pos), null);
         return null;
     }
 
-    static ChestKey key(ClientLevel level, BlockPos pos) {
+    static ChestKey key(Level level, BlockPos pos) {
         return new ChestKey(level.dimension().identifier().toString(), pos.getX(), pos.getY(), pos.getZ());
     }
 }
