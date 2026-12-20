@@ -106,7 +106,16 @@ final class L10n {
             Map.entry("chests.remove", "Remove"),
             Map.entry("chests.removed", "Chest removed."),
             Map.entry("chests.write_error", "Could not save the chests. See latest.log."),
-            Map.entry("audit.ok", "Matches category: %s items"),
+            Map.entry("audit.settings", "Audit alerts"),
+            Map.entry("audit.template", "Custom text (blank uses default)"),
+            Map.entry("audit.template_hint", "{items} inserts item names and counts."),
+            Map.entry("audit.place", "Pick position"),
+            Map.entry("audit.reset", "Reset"),
+            Map.entry("audit.save", "Save"),
+            Map.entry("audit.place_hint", "Click to place the alert · Esc to cancel"),
+            Map.entry("audit.example", "Dirt ×2"),
+            Map.entry("audit.template_error", "Remove control characters from the alert text."),
+            Map.entry("audit.settings_error", "Could not save alert settings."),
             Map.entry("audit.mixed", "Unexpected items: %s"));
 
     private static final Map<String, String> ZH = Map.ofEntries(
@@ -209,7 +218,16 @@ final class L10n {
             Map.entry("chests.remove", "移除"),
             Map.entry("chests.removed", "已移除箱子。"),
             Map.entry("chests.write_error", "保存箱子数据失败，请查看 latest.log。"),
-            Map.entry("audit.ok", "与分类一致：%s 件物品"),
+            Map.entry("audit.settings", "异常提示设置"),
+            Map.entry("audit.template", "自定义提示文字（留空用默认）"),
+            Map.entry("audit.template_hint", "{items} 会替换为物品名和数量。"),
+            Map.entry("audit.place", "预览并选位置"),
+            Map.entry("audit.reset", "恢复默认"),
+            Map.entry("audit.save", "保存"),
+            Map.entry("audit.place_hint", "点击设置提示位置 · Esc 取消"),
+            Map.entry("audit.example", "泥土 ×2"),
+            Map.entry("audit.template_error", "提示文字不能包含控制字符。"),
+            Map.entry("audit.settings_error", "无法保存异常提示设置。"),
             Map.entry("audit.mixed", "发现杂物：%s"));
 
     private L10n() {}

@@ -78,17 +78,17 @@ final class ItemPickerScreen extends Screen {
         setInitialFocus(search);
 
         int addWidth = Math.min(172, inner / 2);
-        addButton = button(left, addRow, addWidth, this::addSelected);
-        selectPage = button(left + addWidth + 4, addRow, Math.max(70, inner - addWidth - 4), this::selectPage);
+        addButton = button(Ui.tr("picker.add", selected.size()), left, addRow, addWidth, this::addSelected);
+        selectPage = button(Ui.tr("picker.select_page"), left + addWidth + 4, addRow, Math.max(70, inner - addWidth - 4), this::selectPage);
         int nav = Math.min(70, (inner - 84) / 2);
-        previous = button(left, footerRow, nav, () -> { page--; updateButtons(); });
-        next = button(left + nav + 4, footerRow, nav, () -> { page++; updateButtons(); });
-        button(left + inner - 76, footerRow, 76, this::onClose);
+        previous = button(Ui.tr("region.previous"), left, footerRow, nav, () -> { page--; updateButtons(); });
+        next = button(Ui.tr("region.next"), left + nav + 4, footerRow, nav, () -> { page++; updateButtons(); });
+        button(Ui.tr("region.back"), left + inner - 76, footerRow, 76, this::onClose);
         updateButtons();
     }
 
-    private Button button(int x, int y, int w, Runnable click) {
-        return addRenderableWidget(Button.builder(Component.empty(), ignored -> {
+    private Button button(Component label, int x, int y, int w, Runnable click) {
+        return addRenderableWidget(Button.builder(label, ignored -> {
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
         }).bounds(x, y, Math.max(24, w), 20).build());
@@ -97,11 +97,8 @@ final class ItemPickerScreen extends Screen {
     private void updateButtons() {
         addButton.setMessage(Ui.tr("picker.add", selected.size()));
         addButton.active = !selected.isEmpty();
-        selectPage.setMessage(Ui.tr("picker.select_page"));
         selectPage.active = pageEntries().stream().anyMatch(entry -> !existing.contains(entry.id()));
-        previous.setMessage(Ui.tr("region.previous"));
         previous.active = page > 0;
-        next.setMessage(Ui.tr("region.next"));
         next.active = page + 1 < pages();
     }
 

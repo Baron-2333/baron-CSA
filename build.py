@@ -72,7 +72,8 @@ def main():
         for test, directory in (("storage.BindingStoreTest", "storage"), ("client.BindingPanelTest", "panel"),
                                 ("storage.WarehouseRegionTest", "regions"), ("client.RegionSelectionTest", "selection"),
                                 ("client.L10nTest", "l10n"), ("storage.CatalogStoreTest", "catalog"),
-                                ("client.ItemIndexTest", "itemindex")):
+                                ("client.ItemIndexTest", "itemindex"),
+                                ("client.AuditNoticeSettingsTest", "audit")):
             run("java", jvm_tmp, "-cp", test_cp, "b23.csa." + test, work / directory)
 
         target = run("javap", "-s", "-classpath", game, "net.minecraft.client.KeyboardHandler",
@@ -95,6 +96,12 @@ def main():
                              capture_output=True, text=True, encoding="utf-8").stdout
             if not re.search(rf"void {method}\(\);\s+descriptor: \(\)V", signatures):
                 raise RuntimeError(f"Missing 26.3 injection target: {owner}.{method}")
+        hud = run("javap", "-s", "-p", "-classpath", game, "net.minecraft.client.gui.Hud",
+                  capture_output=True, text=True, encoding="utf-8").stdout
+        if not re.search(r"void extractRenderState\(net\.minecraft\.client\.gui\.GuiGraphicsExtractor, "
+                         r"net\.minecraft\.client\.DeltaTracker\);\s+descriptor: "
+                         r"\(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/DeltaTracker;\)V", hud):
+            raise RuntimeError("Missing 26.3 audit HUD injection target")
         candidate = work / output.name
         run("jar", "--create", "--file", candidate, "-C", main_classes, ".", "-C", resources, ".")
         with ZipFile(candidate) as archive:

@@ -56,7 +56,8 @@ public final class ChestAudit {
 
     public static void tick(Minecraft client) {
         long now = System.currentTimeMillis();
-        HIGHLIGHTS.removeIf(highlight -> now >= highlight.until());
+        HIGHLIGHTS.removeIf(highlight -> now >= highlight.until() || highlight.level() != client.level);
+        AuditNoticeHud.expire(client.level, now);
         Screen screen = client.gui.screen();
         AbstractContainerScreen<?> containerScreen = auditedScreen(screen);
         if (session == null && screen == null && client.level != null) {
@@ -130,26 +131,19 @@ public final class ChestAudit {
 
     private static void finish(Minecraft client, Session completed) {
         scan(completed);
-        var unexpected = new ArrayList<String>();
-        int unexpectedTotal = 0;
-        for (var entry : completed.counts.entrySet()) {
-            if (!completed.allowed.contains(entry.getKey())) {
-                unexpected.add(entry.getKey());
-                unexpectedTotal += entry.getValue();
-            }
+        var unexpected = completed.counts.keySet().stream().filter(id -> !completed.allowed.contains(id)).toList();
+        HIGHLIGHTS.removeIf(highlight -> highlight.level() == completed.level
+                && highlight.key().equals(completed.found.key()));
+        if (unexpected.isEmpty()) {
+            AuditNoticeHud.clear(completed.level, completed.found.key());
+            return;
         }
-        int total = completed.counts.values().stream().mapToInt(Integer::intValue).sum();
         System.getLogger("B23-CSA").log(System.Logger.Level.INFO, "Container audit " + completed.found.kind().id()
                 + " (" + completed.found.key().x() + ", " + completed.found.key().y() + ", "
                 + completed.found.key().z() + ") counts=" + completed.counts + " unexpected=" + unexpected);
-        if (unexpected.isEmpty()) {
-            client.gui.hud.setOverlayMessage(Ui.tr("audit.ok", total), false);
-            return;
-        }
-        HIGHLIGHTS.removeIf(highlight -> highlight.key().equals(completed.found.key()));
-        HIGHLIGHTS.add(new Highlight(completed.level, completed.found.key(), completed.found.other(),
-                System.currentTimeMillis() + HIGHLIGHT_MS));
-        client.gui.hud.setOverlayMessage(Ui.tr("audit.mixed", describe(unexpected, completed.counts)), false);
+        long until = System.currentTimeMillis() + HIGHLIGHT_MS;
+        HIGHLIGHTS.add(new Highlight(completed.level, completed.found.key(), completed.found.other(), until));
+        AuditNoticeHud.show(client, completed.found.key(), describe(unexpected, completed.counts), until);
     }
 
     private static String describe(List<String> ids, Map<String, Integer> counts) {

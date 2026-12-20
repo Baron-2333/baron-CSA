@@ -56,7 +56,7 @@ final class WarehouseScreen extends Screen {
         bottom = top + frame.height() - 10;
 
         leftW = Math.max(150, Math.min(250, inner / 3));
-        listTop = contentTop + 18;
+        listTop = contentTop + 64;
         leftRows = Math.max(1, (bottom - 28 - listTop) / 34);
         rightX = left + leftW + 12;
         rightW = Math.max(120, inner - leftW - 12);
@@ -75,6 +75,9 @@ final class WarehouseScreen extends Screen {
         int topButtonY = top + 8;
         button("warehouse.close", left + inner - 60, topButtonY, 60, this::onClose);
         button("region.create", left + inner - 60 - 4 - 96, topButtonY, 96, this::newWarehouse);
+        button("audit.settings", left, contentTop + 20, leftW, () -> minecraft.gui.setScreen(
+                new AuditNoticeScreen(AuditNoticeHud.settings(minecraft), valid,
+                        () -> minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, selected)))));
         if (!regions.isEmpty()) {
             button("home.manage", rightX + rightW - 96, top + 40, 96, this::manageCategories);
             deleteButton = button("home.delete_region", rightX + rightW - 96 - 4 - 104, top + 40, 104, this::deleteWarehouse);
@@ -246,7 +249,7 @@ final class WarehouseScreen extends Screen {
             return;
         }
 
-        graphics.text(font, Ui.text("home.warehouses"), left, contentTop, 0xFF8FA6BA);
+        graphics.text(font, Ui.text("home.warehouses"), left, contentTop + 46, 0xFF8FA6BA);
         int leftFirst = leftPage * leftRows;
         for (int i = 0; i < leftRows && leftFirst + i < regions.size(); i++) {
             var entry = regions.get(leftFirst + i);
