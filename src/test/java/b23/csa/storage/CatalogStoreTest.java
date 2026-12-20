@@ -39,6 +39,23 @@ public final class CatalogStoreTest {
         catch (IllegalArgumentException expected) { badItem = true; }
         check(badItem, "Invalid item ids rejected");
         check(Files.isRegularFile(root.resolve("b23-csa/catalog.properties")), "Stored in world save directory");
+        var chestA = new b23.csa.storage.ChestKey("minecraft:overworld", 10, 64, -3);
+        var chestB = new b23.csa.storage.ChestKey("minecraft:overworld", 11, 64, -3);
+        var chestC = new b23.csa.storage.ChestKey("minecraft:overworld", 12, 64, -3);
+        check(reopened.chests("仓库一", "原木").isEmpty(), "No chests initially");
+        check(reopened.addChests("仓库一", "原木", List.of(chestA, chestB, chestA)) == 2, "Duplicate chests skipped");
+        check(reopened.chests("仓库一", "原木").equals(List.of(chestA, chestB)), "Chest order and values persist");
+        check(reopened.addChests("仓库一", "原木", List.of(chestB)) == 0, "Adding an existing chest adds nothing");
+        check(reopened.addChests("仓库一", "木板", List.of(chestB, chestC)) == 2, "Binding to another category moves the shared chest");
+        check(reopened.chests("仓库一", "原木").equals(List.of(chestA))
+                && reopened.chests("仓库一", "木板").equals(List.of(chestB, chestC)),
+                "A chest belongs to one category per region");
+        check(new CatalogStore(root).chests("仓库一", "木板").equals(List.of(chestB, chestC))
+                && Files.isRegularFile(root.resolve("b23-csa/category-chests.properties")), "Chests reload from disk");
+        boolean unknown = false;
+        try { reopened.addChests("仓库一", "不存在", List.of(chestA)); }
+        catch (IllegalArgumentException expected) { unknown = true; }
+        check(unknown, "Unknown category rejects chests");
         System.out.println("PASS: warehouse category catalog storage");
     }
 

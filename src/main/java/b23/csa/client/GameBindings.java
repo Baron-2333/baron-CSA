@@ -29,7 +29,7 @@ public final class GameBindings {
         return true;
     }
 
-    private static BindingPanel.Target targetedChest(ClientLevel level, HitResult hit) {
+    static BindingPanel.Target targetedChest(ClientLevel level, HitResult hit) {
         if (!(hit instanceof BlockHitResult blockHit) || hit.getType() != HitResult.Type.BLOCK) return null;
         BlockPos pos = blockHit.getBlockPos();
         if (!level.isLoaded(pos)) return null;

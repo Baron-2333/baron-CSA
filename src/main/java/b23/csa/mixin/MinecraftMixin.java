@@ -1,5 +1,6 @@
 package b23.csa.mixin;
 
+import b23.csa.client.ChestFlow;
 import b23.csa.client.RegionFlow;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,5 +13,6 @@ abstract class MinecraftMixin {
     @Inject(method = "tick()V", at = @At("TAIL"), remap = false)
     private void b23csa$warehouseTick(CallbackInfo callback) {
         RegionFlow.clearIfInterrupted((Minecraft) (Object) this);
+        ChestFlow.clearIfInterrupted((Minecraft) (Object) this);
     }
 }

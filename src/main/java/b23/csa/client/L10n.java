@@ -69,10 +69,21 @@ final class L10n {
             Map.entry("picker.count", "%s items · %s selected · page %s / %s"),
             Map.entry("picker.add", "Add selected (%s)"),
             Map.entry("picker.select_page", "Select page"),
-            Map.entry("picker.mark_added", "[added]"),
-            Map.entry("picker.mark_selected", "[x]"),
-            Map.entry("picker.mark_empty", "[ ]"),
-            Map.entry("picker.empty", "No matching items."));
+            Map.entry("picker.mark_added", "added"),
+            Map.entry("picker.empty", "No matching items."),
+            Map.entry("items.add_chests", "Add chests"),
+            Map.entry("items.view_chests", "Chests (%s)"),
+            Map.entry("chests.title", "Storage chests"),
+            Map.entry("chests.count", "Bound chests: %s"),
+            Map.entry("chests.empty", "No chests yet. Click Add chests and pick them in game."),
+            Map.entry("chests.read_error", "Could not read the chests. See latest.log."),
+            Map.entry("chest.hint", "Aim at a chest, click left or right to add · Esc finishes"),
+            Map.entry("chest.no_chest", "Aim at a chest first."),
+            Map.entry("chest.exists", "This chest is already in this category."),
+            Map.entry("chest.write_error", "Could not save the chest. See latest.log."),
+            Map.entry("chest.added", "Chest added: %s (%s total) · Esc finishes"),
+            Map.entry("chest.added_done", "Added %s chests"),
+            Map.entry("chest.none", "No chests added."));
 
     private static final Map<String, String> ZH = Map.ofEntries(
             Map.entry("warehouse.title", "B23-CSA 仓库"),
@@ -137,10 +148,21 @@ final class L10n {
             Map.entry("picker.count", "共 %s 项 · 已选 %s · 第 %s / %s 页"),
             Map.entry("picker.add", "添加选中（%s）"),
             Map.entry("picker.select_page", "全选本页"),
-            Map.entry("picker.mark_added", "[已添加]"),
-            Map.entry("picker.mark_selected", "[已选]"),
-            Map.entry("picker.mark_empty", "[   ]"),
-            Map.entry("picker.empty", "没有匹配的物品。"));
+            Map.entry("picker.mark_added", "已添加"),
+            Map.entry("picker.empty", "没有匹配的物品。"),
+            Map.entry("items.add_chests", "添加箱子"),
+            Map.entry("items.view_chests", "存放箱子（%s）"),
+            Map.entry("chests.title", "存放箱子"),
+            Map.entry("chests.count", "已绑定箱子：%s 个"),
+            Map.entry("chests.empty", "还没有绑定箱子，点「添加箱子」在游戏里选择。"),
+            Map.entry("chests.read_error", "读取箱子失败，请查看 latest.log。"),
+            Map.entry("chest.hint", "对准箱子按左键或右键添加 · Esc 完成"),
+            Map.entry("chest.no_chest", "请对准箱子再点击。"),
+            Map.entry("chest.exists", "该箱子已在此分类中。"),
+            Map.entry("chest.write_error", "保存箱子失败，请查看 latest.log。"),
+            Map.entry("chest.added", "已添加箱子：%s（共 %s 个） · Esc 完成"),
+            Map.entry("chest.added_done", "已添加 %s 个箱子"),
+            Map.entry("chest.none", "未添加箱子。"));
 
     private L10n() {}
 

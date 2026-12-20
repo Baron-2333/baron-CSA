@@ -40,11 +40,11 @@ final class WarehouseScreen extends Screen {
 
     @Override
     protected void init() {
-        inner = Math.min(392, width - 28);
-        left = (width - inner) / 2;
-        int panelHeight = Math.min(290, height - 12);
-        top = (height - panelHeight) / 2;
-        footer = top + panelHeight - 27;
+        var frame = Layout.frame(width, height);
+        left = frame.left() + 12;
+        inner = Math.max(140, frame.width() - 24);
+        top = frame.top();
+        footer = frame.top() + frame.height() - 27;
         rows = Math.max(1, (footer - (top + 106) - 3) / ROW_HEIGHT);
         page = Math.min(page, pages() - 1);
 
@@ -130,8 +130,8 @@ final class WarehouseScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 10, top, left + inner + 10, footer + 27, 0xEE18212B);
-        graphics.fill(left - 10, top, left + inner + 10, top + 2, 0xFF62BF94);
+        graphics.fill(left - 12, top, left + inner + 12, footer + 27, 0xEE18212B);
+        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
         graphics.text(font, title, left, top + 11, 0xFFFFFFFF);
         BindingPanel.Target target = panel.target();
         line(graphics, target == null ? label("no_target") : label("target", position(target.position())), top + 26, 0xFFB9C9D8);

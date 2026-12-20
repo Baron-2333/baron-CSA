@@ -16,42 +16,52 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
 final class ItemPickerScreen extends Screen {
+    private static final int CELL_HEIGHT = 22;
     private final CatalogStore catalog;
     private final String region;
     private final String category;
     private final Set<String> existing;
     private final BooleanSupplier valid;
-    private final Runnable back;
+    private final Runnable backToCategories;
     private final LinkedHashSet<String> selected = new LinkedHashSet<>();
     private final List<ItemIndex.Entry> all;
     private List<ItemIndex.Entry> filtered;
     private String query = "";
     private Component error = Component.empty();
-    private int page, rows, left, top, inner, footer, addRow, footerRow;
+    private int page, cols, rows, pageSize, cellW, left, top, inner, footer, addRow, footerRow, gridTop;
     private Button previous, next, addButton, selectPage;
 
     ItemPickerScreen(CatalogStore catalog, String region, String category, Set<String> existing,
-                     BooleanSupplier valid, Runnable back) {
+                     BooleanSupplier valid, Runnable backToCategories) {
         super(Ui.tr("picker.title"));
         this.catalog = catalog;
         this.region = region;
         this.category = category;
         this.existing = existing;
         this.valid = valid;
-        this.back = back;
+        this.backToCategories = backToCategories;
         this.all = ItemCatalog.entries();
         this.filtered = all;
     }
 
+    private CategoryItemsScreen categoryScreen(Component status, int color) {
+        return new CategoryItemsScreen(catalog, region, category, valid, backToCategories, status, color);
+    }
+
     @Override
     protected void init() {
-        inner = Math.min(440, width - 28);
-        left = (width - inner) / 2;
-        int panelHeight = Math.min(320, height - 12);
-        top = (height - panelHeight) / 2;
-        footerRow = top + panelHeight - 26;
+        var frame = Layout.frame(width, height);
+        left = frame.left() + 12;
+        inner = Math.max(160, frame.width() - 24);
+        top = frame.top();
+        footer = frame.top() + frame.height() - 26;
+        footerRow = footer;
         addRow = footerRow - 24;
-        rows = Math.max(1, (addRow - (top + 76) - 2) / 14);
+        gridTop = top + 76;
+        cols = Layout.columns(inner, 132);
+        cellW = Math.max(80, inner / cols);
+        rows = Math.max(1, (addRow - gridTop - 2) / CELL_HEIGHT);
+        pageSize = cols * rows;
         page = Math.min(page, pages() - 1);
 
         var search = new EditBox(font, left, top + 40, inner, 20, Ui.tr("picker.search"));
@@ -81,7 +91,7 @@ final class ItemPickerScreen extends Screen {
         return addRenderableWidget(Button.builder(Component.empty(), ignored -> {
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
-        }).bounds(x, y, w, 20).build());
+        }).bounds(x, y, Math.max(24, w), 20).build());
     }
 
     private void updateButtons() {
@@ -96,8 +106,8 @@ final class ItemPickerScreen extends Screen {
     }
 
     private List<ItemIndex.Entry> pageEntries() {
-        int first = page * rows;
-        int last = Math.min(filtered.size(), first + rows);
+        int first = page * pageSize;
+        int last = Math.min(filtered.size(), first + pageSize);
         if (first >= last) return List.of();
         return filtered.subList(first, last);
     }
@@ -119,21 +129,24 @@ final class ItemPickerScreen extends Screen {
             error = Ui.tr("items.write_error");
             return;
         }
-        minecraft.gui.setScreen(new CategoryItemsScreen(catalog, region, category, valid, back,
-                Ui.tr("items.added", added), RegionFlow.SUCCESS_COLOR));
+        minecraft.gui.setScreen(categoryScreen(Ui.tr("items.added", added), RegionFlow.SUCCESS_COLOR));
     }
 
     @Override public void tick() { if (!valid.getAsBoolean()) minecraft.gui.setScreen(null); }
-    @Override public void onClose() { if (valid.getAsBoolean()) back.run(); else minecraft.gui.setScreen(null); }
+    @Override public void onClose() {
+        if (valid.getAsBoolean()) minecraft.gui.setScreen(categoryScreen(Component.empty(), RegionFlow.STATUS_COLOR));
+        else minecraft.gui.setScreen(null);
+    }
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         if (super.mouseClicked(event, doubleClick)) return true;
         if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
-        int first = page * rows;
-        for (int i = 0; i < rows && first + i < filtered.size(); i++) {
-            int y = top + 76 + i * 14;
-            if (event.x() >= left && event.x() < left + inner && event.y() >= y - 1 && event.y() < y + 12) {
+        int first = page * pageSize;
+        for (int i = 0; i < pageSize && first + i < filtered.size(); i++) {
+            int x = left + (i % cols) * cellW;
+            int y = gridTop + (i / cols) * CELL_HEIGHT;
+            if (event.x() >= x && event.x() < x + cellW && event.y() >= y && event.y() < y + CELL_HEIGHT - 2) {
                 String id = filtered.get(first + i).id();
                 if (!existing.contains(id)) {
                     if (!selected.remove(id)) selected.add(id);
@@ -147,33 +160,41 @@ final class ItemPickerScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 8, top, left + inner + 8, footerRow + 26, 0xEE18212B);
-        graphics.fill(left - 8, top, left + inner + 8, top + 2, 0xFF62BF94);
+        graphics.fill(left - 12, top, left + inner + 12, footerRow + 26, 0xEE18212B);
+        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
         graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
-        line(graphics, Ui.text("categories.region", region), top + 24, 0xFFB9C9D8);
-        int first = page * rows;
+        line(graphics, Ui.text("categories.region", region) + " · " + category, top + 24, 0xFFB9C9D8);
+        int first = page * pageSize;
         String errorText = error.getString();
         String count = Ui.text("picker.count", filtered.size(), selected.size(), page + 1, pages());
         graphics.text(font, font.plainSubstrByWidth(errorText.isEmpty() ? count : errorText, inner), left, top + 63,
                 errorText.isEmpty() ? 0xFFB9C9D8 : RegionFlow.ERROR_COLOR);
         if (filtered.isEmpty()) {
-            graphics.centeredText(font, Ui.tr("picker.empty"), width / 2, top + 90, 0xFF7F93A6);
+            graphics.centeredText(font, Ui.tr("picker.empty"), width / 2, gridTop + 14, 0xFF7F93A6);
         }
-        for (int i = 0; i < rows && first + i < filtered.size(); i++) {
-            int y = top + 76 + i * 14;
+        for (int i = 0; i < pageSize && first + i < filtered.size(); i++) {
+            int col = i % cols;
+            int row = i / cols;
+            int x = left + col * cellW;
+            int y = gridTop + row * CELL_HEIGHT;
             var entry = filtered.get(first + i);
             boolean inCategory = existing.contains(entry.id());
             boolean picked = selected.contains(entry.id());
-            int background = picked ? 0xFF2E5B45 : (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D;
-            graphics.fill(left, y - 1, left + inner, y + 12, background);
-            String mark = inCategory ? Ui.text("picker.mark_added") + " "
-                    : picked ? Ui.text("picker.mark_selected") + " " : Ui.text("picker.mark_empty") + " ";
-            String name = mark + ItemCatalog.displayName(entry.id());
+            int background = picked ? 0xFF2E5B45 : (row & 1) == 0 ? 0xFF263646 : 0xFF212E3D;
+            graphics.fill(x + 1, y, x + cellW - 2, y + CELL_HEIGHT - 2, background);
+            if (picked) {
+                graphics.fill(x + 1, y, x + cellW - 2, y + 1, 0xFF62BF94);
+                graphics.fill(x + 1, y + CELL_HEIGHT - 3, x + cellW - 2, y + CELL_HEIGHT - 2, 0xFF62BF94);
+            }
+            var stack = ItemCatalog.stack(entry.id());
+            if (stack != null && !stack.isEmpty()) graphics.item(stack, x + 4, y + 2);
+            String name = ItemCatalog.displayName(entry.id());
             int color = inCategory ? 0xFF7F93A6 : 0xFFE5ECF2;
-            graphics.text(font, font.plainSubstrByWidth(name, inner - 10), left + 5, y + 2, color);
-            if (mouseX >= left && mouseX < left + inner && mouseY >= y - 1 && mouseY < y + 12) {
+            graphics.text(font, font.plainSubstrByWidth(name, cellW - 28), x + 24, y + 6, color);
+            if (mouseX >= x && mouseX < x + cellW && mouseY >= y && mouseY < y + CELL_HEIGHT - 2) {
+                String suffix = inCategory ? " (" + Ui.text("picker.mark_added") + ")" : "";
                 graphics.setTooltipForNextFrame(Component.literal(
-                        entry.zh() + " / " + entry.en() + " — " + entry.id()), mouseX, mouseY);
+                        entry.zh() + " / " + entry.en() + " — " + entry.id() + suffix), mouseX, mouseY);
             }
         }
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
@@ -183,5 +204,5 @@ final class ItemPickerScreen extends Screen {
         graphics.text(font, font.plainSubstrByWidth(value, inner), left, y, color);
     }
 
-    private int pages() { return filtered.isEmpty() ? 1 : 1 + (filtered.size() - 1) / rows; }
+    private int pages() { return filtered.isEmpty() ? 1 : 1 + (filtered.size() - 1) / pageSize; }
 }

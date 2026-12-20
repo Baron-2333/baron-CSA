@@ -1,5 +1,6 @@
 package b23.csa.mixin;
 
+import b23.csa.client.ChestFlow;
 import b23.csa.client.EscapeHold;
 import b23.csa.client.GameBindings;
 import b23.csa.client.KeyBinds;
@@ -27,8 +28,9 @@ abstract class KeyboardHandlerMixin {
         Minecraft client = Minecraft.getInstance();
         if (window != client.getWindow().handle()) return;
         if (escape) {
-            if (b23csa$escapeHold.handle(action, () -> RegionFlow.handle(client, true))) callback.cancel();
-        } else if (RegionFlow.handle(client, false) || GameBindings.open(client)) {
+            if (b23csa$escapeHold.handle(action, () -> RegionFlow.handle(client, true) || ChestFlow.handle(client, true)))
+                callback.cancel();
+        } else if (RegionFlow.handle(client, false) || ChestFlow.handle(client, false) || GameBindings.open(client)) {
             callback.cancel();
         }
     }

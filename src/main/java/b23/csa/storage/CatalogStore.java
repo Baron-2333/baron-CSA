@@ -26,9 +26,11 @@ public final class CatalogStore {
 
     private static final Pattern ITEM_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9/._-]+");
     private final Path file;
+    private final Path chestFile;
 
     public CatalogStore(Path worldDirectory) {
         file = worldDirectory.resolve("b23-csa/catalog.properties");
+        chestFile = worldDirectory.resolve("b23-csa/category-chests.properties");
     }
 
     public static boolean validName(String input) {
@@ -83,6 +85,46 @@ public final class CatalogStore {
         return added;
     }
 
+    public List<ChestKey> chests(String region, String category) throws IOException {
+        return readChests().getOrDefault(key(region, category), List.of());
+    }
+
+    /**
+     * Binds chests to the category. Chests already bound to another category of the same region are moved here.
+     * Returns how many chests were newly added to this category.
+     */
+    public int addChests(String region, String category, Collection<ChestKey> chests) throws IOException {
+        Key target = key(region, category);
+        if (!read().containsKey(target)) throw new IllegalArgumentException("Unknown category");
+        var requested = new java.util.LinkedHashSet<ChestKey>();
+        for (ChestKey chest : chests) requested.add(Objects.requireNonNull(chest, "chest"));
+        var entries = readChests();
+        var current = new ArrayList<>(entries.getOrDefault(target, List.of()));
+        int added = 0;
+        for (ChestKey chest : requested) {
+            if (!current.contains(chest)) {
+                current.add(chest);
+                added++;
+            }
+        }
+        boolean moved = false;
+        for (var entry : new ArrayList<>(entries.entrySet())) {
+            if (entry.getKey().equals(target) || !entry.getKey().region().equals(target.region())) continue;
+            var remaining = new ArrayList<>(entry.getValue());
+            if (remaining.removeIf(requested::contains)) {
+                entries.put(entry.getKey(), List.copyOf(remaining));
+                moved = true;
+            }
+        }
+        if (added > 0) {
+            entries.put(target, List.copyOf(current));
+            writeChests(entries);
+        } else if (moved) {
+            writeChests(entries);
+        }
+        return added;
+    }
+
     private Key key(String region, String category) {
         return new Key(checkedName(region, "Region"), checkedName(category, "Category"));
     }
@@ -106,10 +148,7 @@ public final class CatalogStore {
         try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             values.load(reader);
             for (String rawKey : values.stringPropertyNames()) {
-                String[] parts = rawKey.split("\\|", -1);
-                if (parts.length != 2) throw new IllegalArgumentException("Invalid catalog key");
-                Key key = new Key(checkedName(URLDecoder.decode(parts[0], StandardCharsets.UTF_8), "Region"),
-                        checkedName(URLDecoder.decode(parts[1], StandardCharsets.UTF_8), "Category"));
+                Key key = decodeKey(rawKey);
                 var items = new ArrayList<String>();
                 String value = values.getProperty(rawKey).strip();
                 if (!value.isEmpty()) {
@@ -128,17 +167,68 @@ public final class CatalogStore {
     private void write(Map<Key, List<String>> entries) throws IOException {
         var values = new Properties();
         for (var entry : entries.entrySet()) {
-            String encoded = URLEncoder.encode(entry.getKey().region(), StandardCharsets.UTF_8) + "|"
-                    + URLEncoder.encode(entry.getKey().category(), StandardCharsets.UTF_8);
-            values.setProperty(encoded, String.join(",", entry.getValue()));
+            values.setProperty(encodedKey(entry.getKey()), String.join(",", entry.getValue()));
         }
-        Files.createDirectories(file.getParent());
-        Path temp = Files.createTempFile(file.getParent(), "catalog-", ".tmp");
+        store(values, "B23-CSA warehouse category catalog", file, "catalog-");
+    }
+
+    private Map<Key, List<ChestKey>> readChests() throws IOException {
+        var values = new Properties();
+        var entries = new LinkedHashMap<Key, List<ChestKey>>();
+        try (var reader = Files.newBufferedReader(chestFile, StandardCharsets.UTF_8)) {
+            values.load(reader);
+            for (String rawKey : values.stringPropertyNames()) {
+                Key key = decodeKey(rawKey);
+                var chests = new ArrayList<ChestKey>();
+                String value = values.getProperty(rawKey).strip();
+                if (!value.isEmpty()) {
+                    for (String raw : value.split(";", -1)) {
+                        ChestKey chest = ChestKey.decode(raw.strip());
+                        if (chests.contains(chest)) throw new IllegalArgumentException("Duplicate chest position");
+                        chests.add(chest);
+                    }
+                }
+                entries.put(key, List.copyOf(chests));
+            }
+        } catch (NoSuchFileException missing) {
+            return entries;
+        } catch (IllegalArgumentException broken) {
+            throw new IOException("Invalid category chests file", broken);
+        }
+        return entries;
+    }
+
+    private void writeChests(Map<Key, List<ChestKey>> entries) throws IOException {
+        var values = new Properties();
+        for (var entry : entries.entrySet()) {
+            if (entry.getValue().isEmpty()) continue;
+            var encoded = new ArrayList<String>();
+            for (ChestKey chest : entry.getValue()) encoded.add(chest.encode());
+            values.setProperty(encodedKey(entry.getKey()), String.join(";", encoded));
+        }
+        store(values, "B23-CSA warehouse category chests", chestFile, "category-chests-");
+    }
+
+    private static String encodedKey(Key key) {
+        return URLEncoder.encode(key.region(), StandardCharsets.UTF_8) + "|"
+                + URLEncoder.encode(key.category(), StandardCharsets.UTF_8);
+    }
+
+    private static Key decodeKey(String rawKey) {
+        String[] parts = rawKey.split("\\|", -1);
+        if (parts.length != 2) throw new IllegalArgumentException("Invalid catalog key");
+        return new Key(checkedName(URLDecoder.decode(parts[0], StandardCharsets.UTF_8), "Region"),
+                checkedName(URLDecoder.decode(parts[1], StandardCharsets.UTF_8), "Category"));
+    }
+
+    private static void store(Properties values, String comment, Path target, String prefix) throws IOException {
+        Files.createDirectories(target.getParent());
+        Path temp = Files.createTempFile(target.getParent(), prefix, ".tmp");
         try {
             try (var writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) {
-                values.store(writer, "B23-CSA warehouse category catalog");
+                values.store(writer, comment);
             }
-            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException failure) {
             try { Files.deleteIfExists(temp); }
             catch (IOException cleanup) { failure.addSuppressed(cleanup); }

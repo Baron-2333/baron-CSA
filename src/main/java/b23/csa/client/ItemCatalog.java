@@ -10,18 +10,26 @@ import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.ItemStack;
 
 /** Builds the picker index from the vanilla item registry and language files. */
 final class ItemCatalog {
     private static List<ItemIndex.Entry> entries;
     private static Map<String, String> zhNames = Map.of();
     private static Map<String, String> enNames = Map.of();
+    private static Map<String, ItemStack> stacks = Map.of();
 
     private ItemCatalog() {}
 
     static synchronized List<ItemIndex.Entry> entries() {
         if (entries == null) load();
         return entries;
+    }
+
+    /** A reusable display stack for an item id, or null when the id is unknown. */
+    static synchronized ItemStack stack(String id) {
+        if (entries == null) load();
+        return stacks.get(id);
     }
 
     /** Name of an item id in Minecraft's current language. */
@@ -43,6 +51,7 @@ final class ItemCatalog {
         var list = new ArrayList<ItemIndex.Entry>();
         var zhById = new HashMap<String, String>();
         var enById = new HashMap<String, String>();
+        var stacksById = new HashMap<String, ItemStack>();
         BuiltInRegistries.ITEM.stream().forEach(item -> {
             Identifier id = BuiltInRegistries.ITEM.getKey(item);
             if (id == null) return;
@@ -58,10 +67,12 @@ final class ItemCatalog {
             list.add(new ItemIndex.Entry(key, zhName, enName, Pinyin.syllables(zhName), Pinyin.initials(zhName)));
             zhById.put(key, zhName);
             enById.put(key, enName);
+            stacksById.put(key, new ItemStack(item));
         });
         list.sort(Comparator.comparing(ItemIndex.Entry::pinyin).thenComparing(ItemIndex.Entry::id));
         zhNames = Map.copyOf(zhById);
         enNames = Map.copyOf(enById);
+        stacks = Map.copyOf(stacksById);
         entries = List.copyOf(list);
     }
 

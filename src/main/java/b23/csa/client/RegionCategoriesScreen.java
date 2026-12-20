@@ -39,11 +39,11 @@ final class RegionCategoriesScreen extends Screen {
 
     @Override
     protected void init() {
-        inner = Math.min(420, width - 24);
-        left = (width - inner) / 2;
-        int panelHeight = Math.min(286, height - 12);
-        top = (height - panelHeight) / 2;
-        footer = top + panelHeight - 26;
+        var frame = Layout.frame(width, height);
+        left = frame.left() + 12;
+        inner = Math.max(160, frame.width() - 24);
+        top = frame.top();
+        footer = frame.top() + frame.height() - 26;
         rows = Math.max(1, (footer - (top + 76) - 2) / 22);
         page = Math.min(page, pages() - 1);
         if (naming) {
@@ -159,8 +159,8 @@ final class RegionCategoriesScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 8, top, left + inner + 8, footer + 26, 0xEE18212B);
-        graphics.fill(left - 8, top, left + inner + 8, top + 2, 0xFF62BF94);
+        graphics.fill(left - 12, top, left + inner + 12, footer + 26, 0xEE18212B);
+        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
         graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
         line(graphics, Ui.text("categories.region", region), top + 24, 0xFFB9C9D8);
         if (naming) {

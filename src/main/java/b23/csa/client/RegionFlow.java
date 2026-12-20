@@ -55,6 +55,8 @@ public final class RegionFlow {
 
     public static boolean plainModifiers(int modifiers) { return RegionSelection.plainModifiers(modifiers); }
 
+    public static boolean isActive() { return active != null; }
+
     /** Handles F8 while a region selection is active. */
     public static boolean handle(Minecraft client, boolean escape) {
         Session session = active;
