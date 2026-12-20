@@ -77,6 +77,7 @@ def main():
                                 ("client.AuditNoticeSettingsTest", "audit"),
                                 ("client.AuditIssuesTest", "audit-issues"),
                                 ("client.WarehouseStockTest", "warehouse-stock"),
+                                ("client.WarehouseOrderTest", "warehouse-order"),
                                 ("client.InventoryTallyTest", "inventory-tally"),
                                 ("client.PathPlannerTest", "path-planner"),
                                 ("client.TransferPlannerTest", "transfer-planner")):

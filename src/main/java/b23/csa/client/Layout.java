@@ -9,6 +9,17 @@ final class Layout {
         boolean compact() { return cellHeight == 34; }
     }
 
+    record OrderLayout(int stockWidth, int orderX, int orderWidth, int firstLineY, int lineRows, int buttonY) {}
+
+    static OrderLayout orderLayout(int x, int y, int width, int footer) {
+        int orderWidth = Math.min(166, Math.max(96, width * 44 / 100));
+        orderWidth = Math.min(orderWidth, width - 44);
+        int stockWidth = width - orderWidth - 6;
+        int firstLine = y + 77;
+        return new OrderLayout(stockWidth, x + stockWidth + 6, orderWidth, firstLine,
+                Math.max(0, (footer - 14 - firstLine) / 14), footer);
+    }
+
     record StockTile(float centerX, float iconY, float nameY, float quantityY, float totalY) {}
 
     private Layout() {}
@@ -43,7 +54,7 @@ final class Layout {
     }
 
     static StockGrid stockGrid(int width, int height) {
-        int columns = Math.min(9, columns(width, 46));
+        int columns = Math.min(9, columns(width, 36));
         int cellHeight = height >= 44 ? 44 : 34;
         return new StockGrid(columns, height / cellHeight, Math.min(52, width / columns), cellHeight);
     }

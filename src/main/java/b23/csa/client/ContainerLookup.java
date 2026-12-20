@@ -20,6 +20,7 @@ final class ContainerLookup {
         private final String id;
         Kind(String id) { this.id = id; }
         String id() { return id; }
+        boolean transferSource() { return this != SHULKER_BOX; }
     }
 
     /** {@code other} is the second half of a double chest, or null for a single-block container. */

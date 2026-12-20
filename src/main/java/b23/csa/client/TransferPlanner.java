@@ -103,99 +103,81 @@ final class TransferPlanner {
                 && room(view.slots(), 0, view.containerSize(), item, maxStack) >= amount;
     }
 
-    /**
-     * Next click to move exactly {@code remaining} more items from the container into the player inventory.
-     * {@code remaining} is the number still missing in the inventory compared with the start of this take.
-     * {@code returnSlot} is the container slot a partially moved stack was picked up from, or -1.
-     */
+    /** Move exactly the remaining quantity; return any held remainder to its original slot. */
     static Step nextTake(View view, String item, int remaining, int maxStack, int returnSlot) {
-        Stack cursor = view.cursor();
+        return next(view, item, remaining, maxStack, returnSlot, true);
+    }
+
+    static Step nextPut(View view, String item, int remaining, int maxStack, int returnSlot) {
+        return next(view, item, remaining, maxStack, returnSlot, false);
+    }
+
+    private static Step next(View view, String item, int remaining, int maxStack, int origin, boolean take) {
+        int from = take ? 0 : view.inventoryStart();
+        int until = Math.min(view.slots().size(), take ? view.containerSize() : view.inventoryEnd());
+        int dest = take ? view.inventoryStart() : 0;
+        int end = Math.min(view.slots().size(), take ? view.inventoryEnd() : view.containerSize());
+        var slots = view.slots();
+        var cursor = view.cursor();
         if (!cursor.empty()) {
-            if (!item.equals(cursor.id())) return Step.failed("cursor");
-            if (remaining > 0) {
-                int place = inventoryRoomSlot(view, item, maxStack);
-                if (place >= 0) return Step.of(new Click(place, 1, Action.PICKUP));
+            if (!item.equals(cursor.id()) || origin < from || origin >= until) return Step.failed("cursor");
+            int originRoom = capacity(slots.get(origin), item, maxStack);
+            if (remaining <= 0) {
+                return originRoom >= cursor.count() ? pickup(origin, 0) : Step.failed("cursor");
             }
-            if (returnSlot < 0 || returnSlot >= view.containerSize()) return Step.failed("cursor");
-            if (!view.slots().get(returnSlot).empty()) return Step.failed("cursor");
-            return Step.of(new Click(returnSlot, 0, Action.PICKUP));
+            // Top up compatible partial stacks before opening an empty slot. If a left click will
+            // not exceed the request, it can place several items at once even into a nearly full slot.
+            int place = roomSlot(slots, dest, end, item, maxStack);
+            if (place < 0) return Step.failed(take ? "room" : "container_room");
+            int moves = Math.min(cursor.count(), capacity(slots.get(place), item, maxStack));
+            if (moves <= remaining) return pickup(place, 0);
+            int excess = cursor.count() - remaining;
+            if (excess < remaining && originRoom >= excess) return pickup(origin, 1);
+            return pickup(place, 1);
         }
         if (remaining <= 0) return Step.finished();
-        int source = firstContainerStack(view, item);
-        if (source < 0) return Step.failed("source");
-        int available = view.slots().get(source).count();
-        int room = room(view.slots(), view.inventoryStart(), view.inventoryEnd(), item, maxStack);
-        if (room <= 0) return Step.failed("room");
-        if (available <= remaining && available <= room) {
-            return Step.of(new Click(source, 0, Action.QUICK_MOVE));
-        }
-        return Step.of(new Click(source, 0, Action.PICKUP));
-    }
-
-    /**
-     * Next click to move exactly {@code remaining} more items from the player inventory into the container.
-     * {@code remaining} is the number still missing in the container compared with the start of this put.
-     * {@code pickSlot} is the inventory slot a partially moved stack was picked up from, or -1.
-     */
-    static Step nextPut(View view, String item, int remaining, int maxStack, int pickSlot) {
-        Stack cursor = view.cursor();
-        if (!cursor.empty()) {
-            if (!item.equals(cursor.id())) return Step.failed("cursor");
-            if (remaining > 0) {
-                int target = containerRoomSlot(view, item, maxStack);
-                if (target >= 0) return Step.of(new Click(target, 1, Action.PICKUP));
-            }
-            if (pickSlot < view.inventoryStart() || pickSlot >= view.inventoryEnd()) return Step.failed("cursor");
-            return Step.of(new Click(pickSlot, 0, Action.PICKUP));
-        }
-        if (remaining <= 0) return Step.finished();
-        int target = containerRoomSlot(view, item, maxStack);
-        if (target < 0) return Step.failed("container_room");
-        int source = firstInventoryStack(view, item);
-        if (source < 0) return Step.failed("source");
-        int available = view.slots().get(source).count();
-        if (available <= remaining) return Step.of(new Click(source, 0, Action.QUICK_MOVE));
-        return Step.of(new Click(source, 0, Action.PICKUP));
-    }
-
-    private static int firstContainerStack(View view, String item) {
-        for (int i = 0; i < view.containerSize(); i++) {
-            Stack stack = view.slots().get(i);
-            if (!stack.empty() && item.equals(stack.id())) return i;
-        }
-        return -1;
-    }
-
-    private static int firstInventoryStack(View view, String item) {
-        for (int i = view.inventoryStart(); i < view.inventoryEnd() && i < view.slots().size(); i++) {
-            Stack stack = view.slots().get(i);
-            if (!stack.empty() && item.equals(stack.id())) return i;
-        }
-        return -1;
-    }
-
-    /** Inventory slot that accepts one more item: a partial stack first, then an empty slot. */
-    private static int inventoryRoomSlot(View view, String item, int maxStack) {
-        int empty = -1;
-        for (int i = view.inventoryStart(); i < view.inventoryEnd() && i < view.slots().size(); i++) {
-            Stack stack = view.slots().get(i);
-            if (stack.empty()) {
-                if (empty < 0) empty = i;
-            } else if (item.equals(stack.id()) && stack.count() < maxStack) {
-                return i;
+        int free = room(slots, dest, end, item, maxStack);
+        if (free < remaining) return Step.failed(take ? "room" : "container_room");
+        // Prefer the biggest whole stack that fits, even if an earlier source slot would need splitting.
+        int whole = -1;
+        int split = -1;
+        int splitCost = Integer.MAX_VALUE;
+        for (int i = from; i < until; i++) {
+            var stack = slots.get(i);
+            if (!item.equals(stack.id())) continue;
+            int size = stack.count();
+            if (size <= remaining) {
+                if (whole < 0 || slots.get(whole).count() < size) whole = i;
+            } else {
+                int half = (size + 1) / 2;
+                int cost = Math.min(size - remaining, remaining);
+                if (half >= remaining) cost = Math.min(cost, half - remaining);
+                if (cost < splitCost) { split = i; splitCost = cost; }
             }
         }
-        return empty;
+        if (whole >= 0) return Step.of(new Click(whole, 0, Action.QUICK_MOVE));
+        if (split < 0) return Step.failed("source");
+        int size = slots.get(split).count();
+        int half = (size + 1) / 2;
+        return pickup(split, half >= remaining && half - remaining <= size - remaining ? 1 : 0);
     }
 
-    /** Container slot that accepts one more item: a partial stack first, then an empty slot. */
-    private static int containerRoomSlot(View view, String item, int maxStack) {
+    private static Step pickup(int slot, int button) {
+        return Step.of(new Click(slot, button, Action.PICKUP));
+    }
+
+    private static int capacity(Stack stack, String item, int maxStack) {
+        if (stack.empty()) return maxStack;
+        return item.equals(stack.id()) ? Math.max(0, maxStack - stack.count()) : 0;
+    }
+
+    private static int roomSlot(List<Stack> slots, int from, int end, String item, int maxStack) {
         int empty = -1;
-        for (int i = 0; i < view.containerSize(); i++) {
-            Stack stack = view.slots().get(i);
+        for (int i = from; i < end; i++) {
+            var stack = slots.get(i);
             if (stack.empty()) {
                 if (empty < 0) empty = i;
-            } else if (item.equals(stack.id()) && stack.count() < maxStack) {
+            } else if (capacity(stack, item, maxStack) > 0) {
                 return i;
             }
         }

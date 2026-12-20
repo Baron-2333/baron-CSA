@@ -41,6 +41,15 @@ final class WarehouseScreen extends Screen {
     private int page, pageSize, rowsY, x, y, w, h, sidebar, bodyX, bodyW, footer;
     private Button deleteButton;
     private Layout.StockGrid stockGrid;
+    private Layout.OrderLayout orderLayout;
+    private final WarehouseOrder order = new WarehouseOrder();
+    private String editingItem;
+    private int orderPage;
+    private Button orderConfirm;
+    private EditBox quantityBox;
+    private boolean checkingOrder;
+    private long orderCheck;
+    private Map<String, Long> orderAvailability = Map.of();
 
     WarehouseScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, String selected) {
         this(store, catalog, valid, selected, Tab.STOCK);
@@ -59,14 +68,17 @@ final class WarehouseScreen extends Screen {
         if (!valid.getAsBoolean()) return;
         var frame = Layout.frame(width, height);
         x = frame.left(); y = frame.top(); w = frame.width(); h = frame.height();
-        sidebar = Math.clamp(w / 4, 78, 118);
-        bodyX = x + sidebar + 12;
-        bodyW = w - sidebar - 24;
+        sidebar = Math.clamp(w / 5, 70, 104);
+        bodyX = x + sidebar + 6;
+        bodyW = w - sidebar - 12;
         footer = y + h - 28;
-        rowsY = y + Layout.dashboardFirstRow(h, tab == Tab.CATEGORIES);
-        stockGrid = Layout.stockGrid(bodyW, Math.max(0, footer - rowsY - 2));
+        rowsY = y + (tab == Tab.STOCK ? 60 : Layout.dashboardFirstRow(h, true));
+        orderLayout = Layout.orderLayout(bodyX, y, bodyW, footer);
+        stockGrid = Layout.stockGrid(orderLayout.stockWidth(), Math.max(0, footer - rowsY - 2));
         pageSize = tab == Tab.STOCK ? stockGrid.pageSize() : Layout.rows(footer, rowsY, ROW);
         deleteButton = null;
+        orderConfirm = null;
+        quantityBox = null;
         if (!dataLoaded && tab != Tab.SETTINGS) load();
         for (Tab destination : Tab.values()) {
             button(Ui.tr(destination.key), x + 6, y + 12 + 26 * destination.ordinal(), sidebar - 12,
@@ -86,15 +98,19 @@ final class WarehouseScreen extends Screen {
             button(Ui.tr("region.create"), bodyX + (bodyW - size) / 2, y + h / 2, size, this::newWarehouse);
             return;
         }
-        int controlsY = y + (Layout.compact(h) ? 28 : 34);
+        int controlsY = y + (tab == Tab.STOCK ? 24 : Layout.compact(h) ? 28 : 34);
         int categoryY = y + (Layout.compact(h) ? 50 : 59);
-        int small = 28, createW = Math.min(112, bodyW - small * 2 - 12);
-        button(Component.literal("‹"), bodyX, controlsY, small, () -> select(-1)).active = regions.size() > 1;
-        button(Component.literal("›"), bodyX + small + 4, controlsY, small, () -> select(1)).active = regions.size() > 1;
-        button(Ui.tr("region.create"), bodyX + bodyW - createW, controlsY, createW, this::newWarehouse);
+        int controlsWidth = tab == Tab.STOCK ? orderLayout.stockWidth() : bodyW;
+        int small = tab == Tab.STOCK ? 16 : 28;
+        int createW = Math.min(112, controlsWidth - small * 2 - 8);
+        int controlsH = tab == Tab.STOCK ? 16 : 20;
+        button(Component.literal("‹"), bodyX, controlsY, small, controlsH, () -> select(-1)).active = regions.size() > 1;
+        button(Component.literal("›"), bodyX + small + 2, controlsY, small, controlsH, () -> select(1)).active = regions.size() > 1;
+        button(Ui.tr("region.create"), bodyX + controlsWidth - createW, controlsY, createW, controlsH, this::newWarehouse);
         if (tab == Tab.STOCK) {
             if (!stockRequested && !bindings.isEmpty()) requestStock();
             addOutputButton();
+            addOrderControls();
         } else if (naming) {
             addCategoryForm();
             return;
@@ -123,26 +139,47 @@ final class WarehouseScreen extends Screen {
 
     private void addOutputButton() {
         int bw = outputButtonWidth();
-        int by = y + (Layout.compact(h) ? 48 : 57);
+        int by = y + 42;
         Component label = outputChest == null ? Ui.tr("transfer.output_none")
                 : Ui.tr("transfer.output_coords", OutputChestFlow.position(outputChest.key()));
-        button(label, bodyX + bodyW - bw, by, bw, 18, this::chooseOutput);
+        var button = button(label, bodyX + orderLayout.stockWidth() - bw, by, bw, 16, this::chooseOutput);
+        button.setTooltip(net.minecraft.client.gui.components.Tooltip.create(label));
     }
 
-    private int outputButtonWidth() { return Math.min(bodyW, Math.min(170, Math.max(104, bodyW * 2 / 5))); }
+    private int outputButtonWidth() { return Math.min(145, Math.max(46, orderLayout.stockWidth() * 2 / 3)); }
 
     private void chooseOutput() {
-        OutputChestFlow.begin(minecraft, catalog, selected, () -> minecraft.gui.setScreen(
-                new WarehouseScreen(store, catalog, valid, selected)));
+        OutputChestFlow.begin(minecraft, catalog, selected, () -> {
+            dataLoaded = false;
+            invalidateStock();
+            minecraft.gui.setScreen(this);
+        });
     }
 
     @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         if (super.mouseClicked(event, doubleClick)) return true;
         if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
         int index = stockIndexAt(event.x(), event.y());
-        if (index < 0) return false;
-        openTransfer(inventory.get(index));
-        return true;
+        if (index >= 0) {
+            var item = inventory.get(index).getKey();
+            if (!order.contains(item)) cancelOrderCheck();
+            order.select(item);
+            int rows = orderLayout.lineRows();
+            if (rows > 0) orderPage = order.items().indexOf(item) / rows;
+            editOrderItem(item);
+            return true;
+        }
+        if (tab == Tab.STOCK && selected != null && !readFailed && event.x() >= orderLayout.orderX()
+                && event.x() < orderLayout.orderX() + orderLayout.orderWidth() && event.y() >= orderLayout.firstLineY()) {
+            int row = (int)((event.y() - orderLayout.firstLineY()) / 14);
+            var items = order.items();
+            int absolute = orderPage * orderLayout.lineRows() + row;
+            if (row < orderLayout.lineRows() && absolute < items.size()) {
+                editOrderItem(items.get(absolute));
+                return true;
+            }
+        }
+        return false;
     }
 
     private int stockIndexAt(double mx, double my) {
@@ -151,7 +188,7 @@ final class WarehouseScreen extends Screen {
         if (cols <= 0) return -1;
         int cellW = stockGrid.cellWidth();
         int cellH = stockGrid.cellHeight();
-        int gridX = bodyX + (bodyW - cols * cellW) / 2;
+        int gridX = bodyX + (orderLayout.stockWidth() - cols * cellW) / 2;
         if (mx < gridX || my < rowsY) return -1;
         int col = (int) ((mx - gridX) / cellW);
         int row = (int) ((my - rowsY) / cellH);
@@ -165,10 +202,129 @@ final class WarehouseScreen extends Screen {
         return index < inventory.size() ? index : -1;
     }
 
-    private void openTransfer(Map.Entry<String, Long> entry) {
+    private void editOrderItem(String item) {
         if (!valid.getAsBoolean()) { minecraft.gui.setScreen(null); return; }
-        minecraft.gui.setScreen(new TransferQuantityScreen(catalog, selected, entry.getKey(), entry.getValue(),
-                outputChest, valid, () -> minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, selected))));
+        editingItem = item;
+        status = "";
+        rebuildWidgets();
+        if (quantityBox != null) {
+            setInitialFocus(quantityBox);
+            quantityBox.moveCursorToEnd(false);
+            quantityBox.setHighlightPos(0);
+        }
+    }
+
+    private int orderPages() {
+        int rows = orderLayout.lineRows();
+        return rows <= 0 ? 1 : Math.max(1, (order.items().size() + rows - 1) / rows);
+    }
+
+    private void addOrderControls() {
+        int ox = orderLayout.orderX(), ow = orderLayout.orderWidth();
+        orderPage = Math.clamp(orderPage, 0, orderPages() - 1);
+        if (editingItem != null) {
+            long available = orderAvailability.getOrDefault(editingItem, 0L);
+            var input = new EditBox(font, ox + 2, y + 42, ow - 21, 16, Ui.tr("transfer.quantity"));
+            input.setMaxLength(10);
+            input.setValue(order.value(editingItem));
+            quantityBox = addRenderableWidget(input);
+            button(Component.literal("×"), ox + ow - 17, y + 42, 15, 16, () -> {
+                cancelOrderCheck();
+                order.remove(editingItem);
+                var remaining = order.items();
+                editingItem = remaining.isEmpty() ? null : remaining.getLast();
+                status = "";
+                if (orderLayout.lineRows() > 0) orderPage = Math.max(0, remaining.size() - 1) / orderLayout.lineRows();
+                rebuildWidgets();
+            }).setTooltip(net.minecraft.client.gui.components.Tooltip.create(Ui.tr("order.remove")));
+            int[] counts = {1, 16, 32, 64, 0};
+            for (int i = 0; i < counts.length; i++) {
+                int count = counts[i];
+                long amount = count == 0 ? available : count;
+                int numeric = ow - 4 - 26;
+                int left = ox + 2 + numeric * i / 4;
+                int right = count == 0 ? ox + ow - 2 : ox + 2 + numeric * (i + 1) / 4;
+                var quick = button(count == 0 ? Ui.tr("order.all") : Component.literal(Integer.toString(count)),
+                        left, y + 61, right - left - 1, 15, () -> input.setValue(Long.toString(amount)));
+                quick.active = amount > 0 && amount <= available && amount <= Integer.MAX_VALUE;
+                if (count == 0) quick.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Ui.tr("order.all_tooltip")));
+            }
+            String item = editingItem;
+            input.setResponder(text -> {
+                if (quantityBox != input) return;
+                cancelOrderCheck();
+                order.edit(item, text);
+                status = "";
+                refreshOrderConfirm();
+            });
+        }
+        if (orderPages() > 1) {
+            int by = footer - 14;
+            button(Component.literal("‹"), ox + 2, by, 16, 13, () -> { orderPage--; rebuildWidgets(); }).active = orderPage > 0;
+            button(Component.literal("›"), ox + ow - 18, by, 16, 13, () -> { orderPage++; rebuildWidgets(); }).active = orderPage + 1 < orderPages();
+        }
+        orderConfirm = button(Ui.tr("order.confirm"), ox + 2, orderLayout.buttonY(), ow - 4, this::submitOrder);
+        refreshOrderConfirm();
+    }
+
+    private void refreshOrderConfirm() {
+        if (orderConfirm != null) {
+            orderConfirm.active = !checkingOrder && outputChest != null && orderLayout.lineRows() > 0
+                    && !order.lines(orderAvailability).isEmpty();
+        }
+    }
+
+    private void submitOrder() {
+        var lines = order.lines(orderAvailability);
+        var requestedOutput = outputChest;
+        var region = selected;
+        if (lines.isEmpty() || requestedOutput == null || orderLayout.lineRows() <= 0 || checkingOrder) return;
+        checkingOrder = true;
+        long check = ++orderCheck;
+        status = Ui.text("order.checking");
+        refreshOrderConfirm();
+        WarehouseStockReader.request(minecraft, bindings, requestedOutput, latest -> {
+            if (check != orderCheck) return;
+            checkingOrder = false;
+            if (minecraft.gui.screen() != this || !valid.getAsBoolean() || tab != Tab.STOCK
+                    || !java.util.Objects.equals(region, selected) || !requestedOutput.equals(outputChest)) return;
+            if (!lines.equals(order.lines(orderAvailability)) || orderLayout.lineRows() <= 0) {
+                status = "";
+                refreshOrderConfirm();
+                return;
+            }
+            if (latest == null || latest.outputRoom() == null) {
+                status = Ui.text("order.set_output");
+            } else if (!lines.equals(order.lines(latest.transferable()))) {
+                status = Ui.text("order.changed");
+            } else if (!latest.outputRoom().fits(lines, WarehouseScreen::stackLimit)) {
+                status = Ui.text("order.room");
+            } else {
+                String failure = TransferAutomation.startOrder(minecraft, catalog, selected, requestedOutput, lines);
+                if (failure == null) { minecraft.gui.setScreen(null); return; }
+                status = failure;
+            }
+            if (latest != null) {
+                updateStock(latest);
+                stockDirty = true;
+            }
+            refreshOrderConfirm();
+        });
+    }
+
+    private static int stackLimit(String id) {
+        var item = ItemCatalog.stack(id);
+        return item == null || !item.isStackable() ? 1 : item.getMaxStackSize();
+    }
+
+    private void clearOrder() {
+        order.clear(); editingItem = null; orderPage = 0;
+        cancelOrderCheck();
+    }
+
+    private void cancelOrderCheck() {
+        orderCheck++;
+        checkingOrder = false;
     }
 
     private void load() {
@@ -177,7 +333,9 @@ final class WarehouseScreen extends Screen {
         try {
             regions = store.list();
             if (selected == null || regions.stream().noneMatch(region -> region.name().equals(selected))) {
-                selected = regions.isEmpty() ? null : regions.getFirst().name();
+                String replacement = regions.isEmpty() ? null : regions.getFirst().name();
+                if (!java.util.Objects.equals(selected, replacement)) clearOrder();
+                selected = replacement;
             }
             categories = selected == null ? List.of() : catalog.categories(selected);
             bindings = selected == null ? List.of() : catalog.warehouseChests(selected);
@@ -191,13 +349,18 @@ final class WarehouseScreen extends Screen {
     private void requestStock() {
         stockRequested = true;
         long request = ++generation;
-        WarehouseStockReader.request(minecraft, bindings, result -> {
+        WarehouseStockReader.request(minecraft, bindings, outputChest, result -> {
             if (request != generation || !valid.getAsBoolean()) return;
-            stock = result;
-            stockFailed = result == null;
-            inventory = result == null ? List.of() : result.totals().entrySet().stream().sorted(Map.Entry.comparingByKey()).toList();
+            updateStock(result);
             stockDirty = true;
         });
+    }
+
+    private void updateStock(WarehouseStock result) {
+        stock = result;
+        stockFailed = result == null;
+        orderAvailability = result == null ? Map.of() : result.transferable();
+        inventory = result == null ? List.of() : result.totals().entrySet().stream().sorted(Map.Entry.comparingByKey()).toList();
     }
 
     private void addCategoryForm() {
@@ -240,9 +403,12 @@ final class WarehouseScreen extends Screen {
 
     private void createRows() {
         page = Math.clamp(page, 0, pages() - 1);
-        int nav = Math.min(72, (bodyW - 50) / 2);
-        button(Ui.tr("region.previous"), bodyX, footer, nav, () -> { page--; rebuildWidgets(); }).active = page > 0;
-        button(Ui.tr("region.next"), bodyX + bodyW - nav, footer, nav, () -> { page++; rebuildWidgets(); }).active = page + 1 < pages();
+        int area = tab == Tab.STOCK ? orderLayout.stockWidth() : bodyW;
+        int nav = tab == Tab.STOCK ? 18 : Math.min(72, (area - 50) / 2);
+        button(tab == Tab.STOCK ? Component.literal("‹") : Ui.tr("region.previous"), bodyX, footer, nav,
+                () -> { page--; rebuildWidgets(); }).active = page > 0;
+        button(tab == Tab.STOCK ? Component.literal("›") : Ui.tr("region.next"), bodyX + area - nav, footer, nav,
+                () -> { page++; rebuildWidgets(); }).active = page + 1 < pages();
         if (tab != Tab.CATEGORIES) return;
         for (int i = 0, start = page * pageSize; i < pageSize && start + i < categories.size(); i++) {
             var entry = categories.get(start + i);
@@ -258,6 +424,7 @@ final class WarehouseScreen extends Screen {
     }
 
     private void switchTab(Tab destination) {
+        cancelOrderCheck();
         tab = destination;
         resetSelection();
         if (destination == Tab.STOCK) invalidateStock();
@@ -268,6 +435,7 @@ final class WarehouseScreen extends Screen {
         int index = 0;
         while (index < regions.size() && !regions.get(index).name().equals(selected)) index++;
         selected = regions.get(Math.floorMod(index + direction, regions.size())).name();
+        clearOrder();
         resetSelection();
         invalidateStock();
         dataLoaded = false;
@@ -276,6 +444,8 @@ final class WarehouseScreen extends Screen {
 
     private void invalidateStock() {
         generation++;
+        cancelOrderCheck();
+        orderAvailability = Map.of();
         stock = null; stockFailed = false; stockRequested = false; stockDirty = false; inventory = List.of();
     }
 
@@ -299,6 +469,7 @@ final class WarehouseScreen extends Screen {
         String name = selected;
         try {
             store.delete(name);
+            clearOrder();
             catalog.deleteRegion(name);
             resetSelection();
             status = Ui.text("home.deleted", name);
@@ -323,32 +494,41 @@ final class WarehouseScreen extends Screen {
         }
         if (stockDirty && tab == Tab.STOCK) {
             stockDirty = false;
+            boolean restoreFocus = quantityBox != null && getFocused() == quantityBox;
             rebuildWidgets();
+            if (restoreFocus && quantityBox != null) setInitialFocus(quantityBox);
         }
         if (deleteDeadline != 0 && System.nanoTime() >= deleteDeadline) cancelDelete();
     }
+    @Override public void removed() {
+        if (checkingOrder) status = "";
+        cancelOrderCheck();
+        super.removed();
+    }
+
     @Override public void onClose() { minecraft.gui.setScreen(null); }
 
     @Override public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
         g.fill(x, y, x + w, y + h, 0xEE18212B);
         g.fill(x, y, x + sidebar, y + h, 0xFF222F3D);
         g.fill(x, y, x + w, y + 2, 0xFF62BF94);
-        line(g, Ui.text(tab.key), bodyX, y + 10, bodyW, 0xFFFFFFFF);
+        line(g, Ui.text(tab.key), bodyX, y + (tab == Tab.STOCK ? 4 : 10), bodyW, 0xFFFFFFFF);
         if (tab != Tab.SETTINGS) {
             if (readFailed) line(g, Ui.text("categories.read_error"), bodyX, y + 30, bodyW, RegionFlow.ERROR_COLOR);
             else if (selected == null) {
                 g.centeredText(font, Ui.tr("home.empty_title"), bodyX + bodyW / 2, y + h / 2 - 16, 0xFFFFFFFF);
                 line(g, status, bodyX, y + h / 2 + 28, bodyW, RegionFlow.STATUS_COLOR);
             } else {
-                line(g, selected, bodyX, y + (Layout.compact(h) ? 18 : 23), bodyW, 0xFFB9C9D8);
-                if (tab == Tab.STOCK) drawStock(g, mouseX, mouseY);
+                line(g, selected, bodyX, y + (tab == Tab.STOCK ? 15 : Layout.compact(h) ? 18 : 23),
+                        tab == Tab.STOCK ? orderLayout.stockWidth() : bodyW, 0xFFB9C9D8);
+                if (tab == Tab.STOCK) { drawStock(g, mouseX, mouseY); drawOrder(g, mouseX, mouseY); }
                 else {
                     String info = deleteDeadline != 0 ? Ui.text("home.delete_warning") : status;
                     if (info.isEmpty() && !naming && categories.isEmpty()) info = Ui.text("dashboard.no_categories");
                     int at = y + (Layout.compact(h) ? (naming ? 61 : 71) : (naming ? 63 : 86));
                     line(g, info, bodyX, at, bodyW, deleteDeadline != 0 ? RegionFlow.ERROR_COLOR : RegionFlow.STATUS_COLOR);
                 }
-                if (!naming && pages() > 1) g.centeredText(font, Ui.text("warehouse.page", page + 1, pages()), bodyX + bodyW / 2, footer + 6, 0xFFB9C9D8);
+                if (!naming && pages() > 1) g.centeredText(font, Ui.text("warehouse.page", page + 1, pages()), bodyX + (tab == Tab.STOCK ? orderLayout.stockWidth() : bodyW) / 2, footer + 6, 0xFFB9C9D8);
             }
         }
         super.extractRenderState(g, mouseX, mouseY, partialTick);
@@ -357,15 +537,18 @@ final class WarehouseScreen extends Screen {
     private void drawStock(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         String summary = bindings.isEmpty() ? Ui.text("dashboard.no_boxes") : stockFailed ? Ui.text("dashboard.read_error")
                 : stock == null ? Ui.text("dashboard.reading") : Ui.text("dashboard.coverage", stock.loaded(), stock.unavailable());
-        int summaryWidth = Math.max(40, bodyW - outputButtonWidth() - 6);
-        line(g, summary, bodyX, y + (Layout.compact(h) ? 55 : 64), summaryWidth, RegionFlow.STATUS_COLOR);
+        int summaryWidth = orderLayout.stockWidth() - outputButtonWidth() - 3;
+        if (summaryWidth > 0) drawStockText(g, summary, bodyX + summaryWidth / 2.0f, y + 46, summaryWidth, RegionFlow.STATUS_COLOR);
+        if (mouseX >= bodyX && mouseX < bodyX + summaryWidth && mouseY >= y + 42 && mouseY < y + 58) {
+            g.setTooltipForNextFrame(Component.literal(summary), mouseX, mouseY);
+        }
         if (stock != null && stock.loaded() > 0 && inventory.isEmpty()) {
-            line(g, Ui.text("dashboard.empty_boxes"), bodyX, rowsY + 6, bodyW, RegionFlow.STATUS_COLOR);
+            line(g, Ui.text("dashboard.empty_boxes"), bodyX, rowsY + 6, orderLayout.stockWidth(), RegionFlow.STATUS_COLOR);
         }
         String lang = Ui.locale();
         int cellW = stockGrid.cellWidth();
         int cellH = stockGrid.cellHeight();
-        int gridX = bodyX + (bodyW - stockGrid.columns() * cellW) / 2;
+        int gridX = bodyX + (orderLayout.stockWidth() - stockGrid.columns() * cellW) / 2;
         for (int i = 0, first = page * pageSize; i < pageSize && first + i < inventory.size(); i++) {
             var item = inventory.get(first + i);
             var icon = ItemCatalog.stack(item.getKey());
@@ -378,7 +561,8 @@ final class WarehouseScreen extends Screen {
             boolean grouped = !amount.grouped().isEmpty();
             var tile = Layout.stockTile(cellX, cellY, cellW, cellH, !compact, grouped);
             int textWidth = cellW - 6;
-            g.fill(cellX + 1, cellY + 1, cellX + cellW - 2, cellY + cellH - 2, 0xFF263646);
+            g.fill(cellX + 1, cellY + 1, cellX + cellW - 2, cellY + cellH - 2,
+                    item.getKey().equals(editingItem) ? 0xFF366952 : order.contains(item.getKey()) ? 0xFF304F49 : 0xFF263646);
             if (icon != null && !icon.isEmpty()) drawStockIcon(g, icon, tile.centerX(), tile.iconY());
             if (!compact) {
                 String shortName = font.plainSubstrByWidth(label, textWidth * 4 / 3);
@@ -392,6 +576,50 @@ final class WarehouseScreen extends Screen {
                 String summaryCount = grouped ? amount.grouped() + " · " + amount.total() : amount.total();
                 g.setTooltipForNextFrame(Component.literal(label + " · " + summaryCount + " · " + limit), mouseX, mouseY);
             }
+        }
+    }
+
+    private void drawOrder(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        int ox = orderLayout.orderX(), ow = orderLayout.orderWidth();
+        g.fill(ox - 2, y + 3, ox + ow, footer + 21, 0xFF202E3B);
+        var items = order.items();
+        line(g, Ui.text("order.title", items.size()), ox + 3, y + 8, ow - 6, 0xFFFFFFFF);
+        if (orderLayout.lineRows() == 0) {
+            line(g, Ui.text("order.enlarge"), ox + 3, y + 30, ow - 6, RegionFlow.ERROR_COLOR);
+        } else if (editingItem == null) {
+            line(g, Ui.text("order.hint"), ox + 3, y + 25, ow - 6, RegionFlow.STATUS_COLOR);
+        } else {
+            line(g, ItemCatalog.displayName(editingItem), ox + 3, y + 19, ow - 6, 0xFFE5ECF2);
+            long available = orderAvailability.getOrDefault(editingItem, 0L);
+            int selectedCount = WarehouseOrder.parse(order.value(editingItem));
+            String note = outputChest == null ? Ui.text("order.set_output") : !status.isEmpty() ? status
+                    : Ui.text("transfer.available", available);
+            if (outputChest != null && status.isEmpty() && (selectedCount <= 0 || selectedCount > available)) {
+                note = selectedCount <= 0 ? Ui.text("transfer.invalid") : Ui.text("transfer.exceed", available);
+            }
+            int color = status.isEmpty() && outputChest != null && selectedCount > 0 && selectedCount <= available
+                    ? RegionFlow.STATUS_COLOR : RegionFlow.ERROR_COLOR;
+            line(g, note, ox + 3, y + 30, ow - 6, color);
+            if (mouseX >= ox && mouseX < ox + ow && mouseY >= y + 30 && mouseY < y + 40) {
+                g.setTooltipForNextFrame(Component.literal(note), mouseX, mouseY);
+            }
+        }
+        int rows = orderLayout.lineRows();
+        for (int row = 0, first = orderPage * rows; row < rows && first + row < items.size(); row++) {
+            var item = items.get(first + row);
+            int ly = orderLayout.firstLineY() + row * 14;
+            boolean active = item.equals(editingItem);
+            g.fill(ox + 2, ly, ox + ow - 2, ly + 13, active ? 0xFF366952 : 0xFF263646);
+            String amount = order.value(item);
+            int quantityWidth = Math.min(ow / 2, Math.max(15, font.width(amount) + 5));
+            line(g, ItemCatalog.displayName(item), ox + 4, ly + 2, ow - quantityWidth - 10, 0xFFE5ECF2);
+            int count = WarehouseOrder.parse(amount);
+            drawStockText(g, amount.isEmpty() ? "—" : amount, ox + ow - 4 - quantityWidth / 2.0f,
+                    ly + 2, quantityWidth, count > 0 && count <= orderAvailability.getOrDefault(item, 0L)
+                            ? 0xFFA5E5BE : RegionFlow.ERROR_COLOR);
+        }
+        if (orderPages() > 1) {
+            g.centeredText(font, orderPage + 1 + "/" + orderPages(), ox + ow / 2, footer - 12, 0xFFB9C9D8);
         }
     }
 

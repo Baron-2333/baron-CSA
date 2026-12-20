@@ -32,6 +32,14 @@ public final class PathPlannerTest {
         var blockedClimb = up.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 10 && n.y2() == 130);
         check(blockedClimb == null, "No jumping when the ceiling above the step is too low");
 
+        // A half-block step uses vanilla auto-step, not the headroom required for a jump.
+        var slab = new MapWorld();
+        slab.floor(0, 0, 0, 128);
+        slab.floor(1, 1, 0, 129);
+        slab.wall(0, 66, 0);
+        check(slab.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 1 && n.y2() == 129) != null,
+                "Half-block step under a two-block ceiling does not need jump headroom");
+
         // drops of 2 blocks are allowed, drops of 4 are not
         var drop2 = new MapWorld();
         drop2.floor(0, 4, 0, 130);
@@ -62,7 +70,24 @@ public final class PathPlannerTest {
         var around = wall.find(new PathPlanner.Node(0, 128, 1), n -> n.x() == 4 && n.z() == 1);
         check(around != null, "Path around a blocking block exists");
         check(around.stream().noneMatch(n -> n.x() == 2 && n.z() == 1), "Path does not walk through the wall");
-        check(around.size() == 7, "Detour is four east plus one sidestep each way: " + around.size());
+        check(around.size() == 5, "Open corners use diagonals; the blocked corner is not cut: " + around.size());
+        var corner = new MapWorld();
+        corner.floor(0, 1, 0, 128);
+        corner.floor(0, 1, 1, 128);
+        corner.wall(1, 64, 0);
+        var cornerPath = corner.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 1 && n.z() == 1);
+        check(cornerPath != null && cornerPath.size() == 3, "Diagonal cannot cut a blocked corner");
+
+        var multi = new MapWorld();
+        multi.floor(0, 6, 0, 128);
+        multi.floor(-1, 0, 1, 128);
+        multi.wall(-1, 64, 1);
+        var best = new PathPlanner.Search(multi, new PathPlanner.Node(0, 128, 0),
+                n -> n.x() == 4 || n.x() == -1, n -> 0, 20);
+        check(!best.advance(1) && best.result() == null, "Search yields without guessing after one expansion");
+        while (!best.advance(2)) { /* resume next slice */ }
+        check(best.result() != null && best.result().getLast().x() == 4,
+                "Reachable farther goal wins over a blocked nearer goal");
 
         // enclosed target and non-standable start
         var closed = new MapWorld();
@@ -72,6 +97,12 @@ public final class PathPlannerTest {
         closed.wall(1, 64, 0);
         check(closed.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 2) == null, "Enclosed goal is unreachable");
         check(flat.find(new PathPlanner.Node(0, 0, 0), n -> n.x() == 10) == null, "A non-standable start is rejected");
+
+        // Node budget is distinct from proving the route does not exist.
+        var bounded = new PathPlanner.Search(flat, new PathPlanner.Node(0, 128, 0), n -> n.x() == 10, n -> 0, 2);
+        check(bounded.advance(2) && bounded.result() == null && bounded.limitReached(), "Budget exhaustion is explicit");
+        var exhausted = new PathPlanner.Search(closed, new PathPlanner.Node(0, 128, 0), n -> n.x() == 2, n -> 0, 50);
+        check(exhausted.advance(50) && exhausted.result() == null && !exhausted.limitReached(), "Closed route really is exhausted");
 
         // node budget
         var longRow = new MapWorld();

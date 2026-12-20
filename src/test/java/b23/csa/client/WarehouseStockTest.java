@@ -10,12 +10,13 @@ public final class WarehouseStockTest {
         var empty = new ChestKey("minecraft:overworld", 30, 64, 8);
         var unknown = new ChestKey("minecraft:overworld", 60, 64, 8);
         var stock = new WarehouseStock.Builder();
-        stock.available(a, a, Map.of("minecraft:dirt", 70, "minecraft:stone", 64));
-        stock.available(b, a, Map.of("minecraft:dirt", 70, "minecraft:stone", 64));
+        stock.available(a, a, Map.of("minecraft:dirt", 70, "minecraft:stone", 64), Map.of("minecraft:dirt", 64));
+        stock.available(b, a, Map.of("minecraft:dirt", 70, "minecraft:stone", 64), Map.of("minecraft:dirt", 64));
         stock.available(empty, empty, Map.of());
         stock.unavailable(unknown);
         var result = stock.finish();
         check(result.totals().equals(Map.of("minecraft:dirt", 70L, "minecraft:stone", 64L)), "Aggregate actual quantities; do not double-count aliases");
+        check(result.transferable().equals(Map.of("minecraft:dirt", 64L)), "Transferable stock is separate and aliases do not duplicate it");
         check(result.counts().get(b) == 134 && result.counts().get(empty) == 0 && !result.counts().containsKey(unknown), "Each binding shows physical count; unknown is not zero");
         check(result.loaded() == 2 && result.unavailable() == 1, "Physical containers versus unavailable bindings");
         for (int height : new int[] {150, 170, 240, 480}) {
@@ -49,9 +50,24 @@ public final class WarehouseStockTest {
             check(grid.columns() * grid.cellWidth() <= 200 && grid.rows() * grid.cellHeight() <= available,
                     "Grid stays inside content area at height " + height);
         }
-        var nine = Layout.stockGrid(414, 130);
-        check(nine.columns() == 9 && nine.cellWidth() == 46, "Nine tiles fit at the expected width");
-        check(Layout.stockGrid(413, 130).columns() == 8, "Narrower width reduces the column count");
+        for (int height : new int[] {150, 170, 240, 480}) {
+            var frame = Layout.frame(320, height);
+            int side = Math.clamp(frame.width() / 5, 70, 104);
+            int x = frame.left() + side + 6;
+            int width = frame.width() - side - 12;
+            int footer = frame.top() + frame.height() - 28;
+            var ordering = Layout.orderLayout(x, frame.top(), width, footer);
+            check(ordering.stockWidth() >= 108 && ordering.orderX() + ordering.orderWidth() == x + width,
+                    "Compact grids and order column stay within the same frame at " + height);
+            check(ordering.lineRows() >= 1 && ordering.firstLineY() + 14 * ordering.lineRows() <= footer - 14,
+                    "Cart has a visible line without covering navigation at " + height);
+        }
+        var compactOrderGrid = Layout.stockGrid(114, 36);
+        check(compactOrderGrid.columns() == 3 && compactOrderGrid.rows() == 1,
+                "The narrow order layout keeps three inventory tiles per row");
+        var nine = Layout.stockGrid(324, 130);
+        check(nine.columns() == 9 && nine.cellWidth() == 36, "Nine tiles fit at the expected width");
+        check(Layout.stockGrid(323, 130).columns() == 8, "Narrower width reduces the column count");
         check(Layout.stockGrid(900, 130).columns() == 9 && Layout.stockGrid(900, 130).cellWidth() == 52,
                 "Wide screens do not exceed nine columns or stretch the tiles");
         check(Layout.stockGrid(200, 36).rows() == 1, "Short windows retain a compact row");

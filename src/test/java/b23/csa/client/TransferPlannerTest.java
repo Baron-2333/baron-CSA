@@ -20,7 +20,20 @@ public final class TransferPlannerTest {
         t2.container(0, stack(LOG, 64));
         t2.move(Mode.TAKE, LOG, 32);
         checkCounts(t2, LOG, 32, 32);
-        check(t2.clicks == 34, "32 of 64 needs pick + 32 right-clicks + return, got " + t2.clicks);
+        check(t2.clicks == 2, "32 of 64 takes a half-pick and a placement, got " + t2.clicks);
+
+        var nearWhole = new Bench(27);
+        nearWhole.container(0, stack(LOG, 64));
+        nearWhole.move(Mode.TAKE, LOG, 63);
+        checkCounts(nearWhole, LOG, 63, 1);
+        check(nearWhole.clicks == 3, "Return one excess item then place 63");
+
+        var exactLater = new Bench(27);
+        exactLater.container(0, stack(LOG, 64));
+        exactLater.container(1, stack(LOG, 7));
+        exactLater.move(Mode.TAKE, LOG, 7);
+        checkCounts(exactLater, LOG, 7, 64);
+        check(exactLater.clicks == 1 && exactLater.count(0, LOG) == 64, "Choose the exact later stack");
 
         var t3 = new Bench(54);
         t3.container(0, stack(LOG, 64));
@@ -73,7 +86,7 @@ public final class TransferPlannerTest {
         p1.inventory(0, stack(LOG, 64));
         p1.move(Mode.PUT, LOG, 32);
         checkCounts(p1, LOG, 32, 32);
-        check(p1.clicks == 34, "Putting 32 of 64 splits the stack the same way, got " + p1.clicks);
+        check(p1.clicks == 2, "Putting 32 of 64 takes two clicks, got " + p1.clicks);
 
         var p2 = new Bench(27);
         p2.inventory(0, stack(LOG, 64));
@@ -108,6 +121,27 @@ public final class TransferPlannerTest {
         u1.container(2, stack(STONE, 1));
         u1.move(Mode.TAKE, STONE, 2);
         checkCounts(u1, STONE, 2, 1);
+
+        // Exact splits in both directions, with an existing partial destination, for 16 and 64 limits.
+        for (int limit : new int[] {16, 64}) {
+            for (int size = 1; size <= limit; size++) {
+                for (int amount = 1; amount <= size; amount++) {
+                    for (Mode mode : Mode.values()) {
+                        var trial = new Bench(27, limit);
+                        if (mode == Mode.TAKE) {
+                            trial.container(0, stack(LOG, size));
+                            trial.inventory(0, stack(LOG, limit - 3));
+                        } else {
+                            trial.inventory(0, stack(LOG, size));
+                            trial.container(0, stack(LOG, limit - 3));
+                        }
+                        trial.move(mode, LOG, amount);
+                        checkCounts(trial, LOG, mode == Mode.TAKE ? limit - 3 + amount : size - amount,
+                                mode == Mode.TAKE ? size - amount : limit - 3 + amount);
+                    }
+                }
+            }
+        }
 
         // --- capacity helpers ---
         var inv = List.of(stack(LOG, 50), stack(STONE, 64), stack(null, 0), stack(LOG, 30));
@@ -204,7 +238,7 @@ public final class TransferPlannerTest {
                 if (step.error() != null) return step.error();
                 if (step.done()) return null;
                 var click = step.click();
-                if (cursor.empty() && click.action() == TransferPlanner.Action.PICKUP && click.button() == 0) {
+                if (cursor.empty() && click.action() == TransferPlanner.Action.PICKUP) {
                     if (mode == Mode.TAKE && click.slot() < cs) pickSlot = click.slot();
                     if (mode == Mode.PUT && click.slot() >= cs) pickSlot = click.slot();
                 }

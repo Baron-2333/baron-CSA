@@ -22,35 +22,11 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ContainerInput;
-import net.minecraft.world.inventory.ShulkerBoxMenu;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.AnvilBlock;
-import net.minecraft.world.level.block.BarrelBlock;
-import net.minecraft.world.level.block.BedBlock;
-import net.minecraft.world.level.block.BellBlock;
-import net.minecraft.world.level.block.ButtonBlock;
 import net.minecraft.world.level.block.CactusBlock;
-import net.minecraft.world.level.block.CakeBlock;
-import net.minecraft.world.level.block.CartographyTableBlock;
-import net.minecraft.world.level.block.ChestBlock;
-import net.minecraft.world.level.block.ComposterBlock;
-import net.minecraft.world.level.block.CraftingTableBlock;
-import net.minecraft.world.level.block.DoorBlock;
-import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.FireBlock;
-import net.minecraft.world.level.block.FlowerPotBlock;
-import net.minecraft.world.level.block.GrindstoneBlock;
-import net.minecraft.world.level.block.LeverBlock;
-import net.minecraft.world.level.block.LoomBlock;
-import net.minecraft.world.level.block.NoteBlock;
 import net.minecraft.world.level.block.PowderSnowBlock;
-import net.minecraft.world.level.block.RespawnAnchorBlock;
-import net.minecraft.world.level.block.ShulkerBoxBlock;
-import net.minecraft.world.level.block.SignBlock;
-import net.minecraft.world.level.block.SmithingTableBlock;
-import net.minecraft.world.level.block.StonecutterBlock;
 import net.minecraft.world.level.block.SweetBerryBushBlock;
-import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -58,24 +34,18 @@ import net.minecraft.world.phys.Vec3;
 
 /**
  * Walks the player to warehouse containers, opens them through the normal block interaction, moves an exact
- * number of items into the warehouse output chest and reports progress. Shulker boxes found in source
- * containers are placed nearby, opened, emptied by the requested amount and returned to their container.
+ * number of loose items into the warehouse output chest and reports progress. Shulker contents are never moved.
  */
 public final class TransferAutomation {
     private enum State {
-        PREPARE, SELECT,
-        WALK_TO_SOURCE, OPEN_SOURCE, TAKE_SOURCE,
-        SWAP_BOX, CLOSE, PLACE_BOX, OPEN_BOX, TAKE_BOX,
-        BREAK_BOX, PICKUP_BOX, WALK_TO_BOX, PICKUP_WAIT,
-        WALK_TO_SOURCE_RETURN, OPEN_SOURCE_RETURN, RETURN_BOX,
+        PREPARE, SELECT, WALK_TO_SOURCE, OPEN_SOURCE, TAKE_SOURCE, CLOSE,
         WALK_TO_OUTPUT, OPEN_OUTPUT, PUT_OUTPUT, DONE
     }
 
-    private enum AfterClose { SELECT, PLACE_BOX, BREAK_BOX, TRIP_END }
+    private enum AfterClose { SELECT, TRIP_END }
 
-    private enum SourceMode { NORMAL, BOX }
-
-    private static final int PATH_BUDGET = 8_000;
+    private static final int PATH_BUDGET = 32_000;
+    private static final int PATH_SLICE = 64;
     private static final int OPEN_TIMEOUT = 60;
     private static final int CLOSE_TIMEOUT = 30;
     private static final int CLICK_SETTLE = 5;
@@ -95,6 +65,8 @@ public final class TransferAutomation {
     private final CatalogStore.BoundChest output;
     private final long generation;
 
+    private List<WarehouseOrder.Line> order = List.of();
+    private int orderIndex;
     private State state = State.PREPARE;
     private int stateTicks;
     private long totalTicks;
@@ -106,38 +78,29 @@ public final class TransferAutomation {
     private int tripTaken;
     private int tripCap;
     private int pendingAmount;
-    private SourceMode sourceMode = SourceMode.NORMAL;
     private ChestKey sourceKey;
-    private final Map<ChestKey, int[]> account = new HashMap<>();
+    private final Map<ChestKey, Integer> account = new HashMap<>();
+    private final Map<ChestKey, ContainerLookup.Found> sourceTargets = new HashMap<>();
+    private ContainerLookup.Found outputTarget;
 
+    private final java.util.Set<ChestKey> unavailableSources = new java.util.HashSet<>();
+    private final java.util.Set<WalkEdge> blockedEdges = new java.util.HashSet<>();
+    private record WalkEdge(PathPlanner.Node from, PathPlanner.Node to) {}
+    private PathPlanner.Search pathSearch;
+    private ContainerRoute route;
     private List<PathPlanner.Node> path;
     private int pathIndex;
     private int stuckTicks;
-    private boolean repathed;
+    private int repaths;
+    private double bestWalkDistance;
 
     private BlockPos openPos;
     private int openTries;
+    private int openRepaths;
+    private final java.util.Set<BlockPos> failedOpenStands = new java.util.HashSet<>();
     private int menuWait;
 
     private ClickRun run;
-
-    private BlockPos boxPos;
-    private final java.util.Set<BlockPos> triedSpots = new java.util.HashSet<>();
-    private int placeAttempts;
-    private boolean boxInFlight;
-    private int boxOriginSlot = -1;
-    private int boxHotbar = -1;
-    private int swapStage;
-    private int swapTicks;
-    private int freeHotbarSlot = -1;
-    private int freeMainSlot = -1;
-    private int expectedPreexisting;
-    private String boxItemId;
-    private int boxOriginalCount;
-    private String expectedBoxSignature;
-    private int returnInvSlot = -1;
-    private int returnTargetSlot = -1;
-    private int returnStage;
 
     private TransferAutomation(IntegratedServer server, ClientLevel level, CatalogStore catalog, String region,
                                String itemId, String itemName, int maxStack, int requested,
@@ -154,18 +117,18 @@ public final class TransferAutomation {
         this.generation = ++nextGeneration;
     }
 
-    /** Starts a transfer; returns a message describing why it could not start, or null on success. */
-    public static String start(Minecraft client, CatalogStore catalog, String region, String itemId, int count) {
+    /** Starts an ordered batch; each line completes before the next uses the existing mover. */
+    static String startOrder(Minecraft client, CatalogStore catalog, String region, CatalogStore.BoundChest expectedOutput,
+                             List<WarehouseOrder.Line> order) {
         if (current != null) return Ui.text("transfer.busy");
         var server = client.getSingleplayerServer();
         var level = client.level;
         var player = client.player;
         if (server == null || server.isPublished() || level == null || player == null || client.gui.overlay() != null
-                || player.isSpectator()) {
-            return Ui.text("transfer.unavailable");
+                || player.isSpectator()) return Ui.text("transfer.unavailable");
+        if (order.isEmpty() || order.stream().anyMatch(line -> line.count() <= 0 || line.item().isBlank())) {
+            return Ui.text("transfer.invalid");
         }
-        if (count <= 0) return Ui.text("transfer.invalid");
-        if (itemId == null || itemId.isBlank()) return Ui.text("transfer.unavailable");
         CatalogStore.BoundChest output;
         try {
             output = catalog.outputChest(region).orElse(null);
@@ -173,15 +136,24 @@ public final class TransferAutomation {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not read output chest", failure);
             return Ui.text("transfer.unavailable");
         }
-        if (output == null) return Ui.text("transfer.no_output");
+        if (output == null || !output.equals(expectedOutput)) return Ui.text("order.set_output");
+        startLine(client, server, level, catalog, region, output, List.copyOf(order), 0);
+        return null;
+    }
+
+    private static void startLine(Minecraft client, IntegratedServer server, ClientLevel level, CatalogStore catalog,
+                                  String region, CatalogStore.BoundChest output, List<WarehouseOrder.Line> order, int index) {
+        var line = order.get(index);
+        String itemId = line.item();
         ItemStack icon = ItemCatalog.stack(itemId);
         int maxStack = icon == null || !icon.isStackable() ? 1 : icon.getMaxStackSize();
         var automation = new TransferAutomation(server, level, catalog, region, itemId,
-                ItemCatalog.displayName(itemId), maxStack, count, output);
+                ItemCatalog.displayName(itemId), maxStack, line.count(), output);
+        automation.order = order;
+        automation.orderIndex = index;
         current = automation;
         automation.message(client, Ui.text("transfer.progress_start", automation.itemName,
                 position(output.key()), automation.requested), false);
-        return null;
     }
 
     public static boolean isActive() { return current != null; }
@@ -232,25 +204,14 @@ public final class TransferAutomation {
         }
         stateTicks++;
         ScriptedInput input = scriptedInput(client);
-        input.release();
+        input.drive(false, false);
         switch (state) {
             case PREPARE -> tickPrepare(client);
             case SELECT -> tickSelect(client);
             case WALK_TO_SOURCE -> tickWalk(client, input, State.OPEN_SOURCE);
             case OPEN_SOURCE -> tickOpen(client, State.TAKE_SOURCE);
             case TAKE_SOURCE -> tickClick(client, MenuPurpose.SOURCE_TAKE);
-            case SWAP_BOX -> tickSwapBox(client);
             case CLOSE -> tickClose(client);
-            case PLACE_BOX -> tickPlaceBox(client);
-            case OPEN_BOX -> tickOpen(client, State.TAKE_BOX);
-            case TAKE_BOX -> tickClick(client, MenuPurpose.BOX_TAKE);
-            case BREAK_BOX -> tickBreakBox(client);
-            case PICKUP_BOX -> tickPickup(client, false);
-            case WALK_TO_BOX -> tickWalk(client, input, State.PICKUP_WAIT);
-            case PICKUP_WAIT -> tickPickup(client, true);
-            case WALK_TO_SOURCE_RETURN -> tickWalk(client, input, State.OPEN_SOURCE_RETURN);
-            case OPEN_SOURCE_RETURN -> tickOpen(client, State.RETURN_BOX);
-            case RETURN_BOX -> tickReturnBox(client);
             case WALK_TO_OUTPUT -> tickWalk(client, input, State.OPEN_OUTPUT);
             case OPEN_OUTPUT -> tickOpen(client, State.PUT_OUTPUT);
             case PUT_OUTPUT -> tickClick(client, MenuPurpose.OUTPUT_PUT);
@@ -258,7 +219,7 @@ public final class TransferAutomation {
         }
     }
 
-    private enum MenuPurpose { SOURCE_TAKE, BOX_TAKE, OUTPUT_PUT }
+    private enum MenuPurpose { SOURCE_TAKE, OUTPUT_PUT }
 
     private boolean stillValid(Minecraft client) {
         return client.getSingleplayerServer() == server && !server.isPublished() && client.level == level
@@ -285,38 +246,30 @@ public final class TransferAutomation {
     private void onSupply(Minecraft client, TransferSupplyReader.Supply supply) {
         if (state != State.PREPARE) return;
         if (supply == null) { fail(client, Ui.text("transfer.reason.failed")); return; }
-        if (!supply.outputValid()) { fail(client, Ui.text("transfer.reason.output_missing")); return; }
+        if (supply.outputTarget() == null) { fail(client, Ui.text("transfer.reason.output_missing")); return; }
         int left = requested - delivered;
         if (left <= 0) { enter(State.SELECT); return; }
-        long normalTotal = 0;
-        long boxTotal = 0;
-        for (var source : supply.sources()) {
-            normalTotal += source.normalCount();
-            boxTotal += source.boxItems();
-        }
-        if (normalTotal + boxTotal < left) {
-            fail(client, Ui.text("transfer.reason.supply", left, normalTotal + boxTotal));
+        long looseTotal = supply.sources().stream().mapToLong(TransferSupplyReader.SourceSupply::looseCount).sum();
+        if (looseTotal < left) {
+            fail(client, Ui.text("transfer.reason.supply", left, looseTotal));
             return;
         }
         if (supply.outputRoom() < left) {
             fail(client, Ui.text("transfer.reason.output_room", left, supply.outputRoom()));
             return;
         }
-        var player = client.player;
-        var slots = inventorySlots(player);
+        var slots = inventorySlots(client.player);
         int room = TransferPlanner.room(slots, 0, slots.size(), itemId, maxStack);
-        int roomSpare = TransferPlanner.roomLeavingEmptySlot(slots, 0, slots.size(), itemId, maxStack);
         int target = Math.min(left, room);
         if (target <= 0) { fail(client, Ui.text("transfer.reason.inventory")); return; }
-        if (normalTotal < target) {
-            if (player.hasInfiniteMaterials()) { fail(client, Ui.text("transfer.reason.creative_box")); return; }
-            target = Math.min(target, roomSpare);
-            if (target <= 0) { fail(client, Ui.text("transfer.reason.inventory")); return; }
-        }
         tripCap = target;
+        outputTarget = supply.outputTarget();
         account.clear();
+        sourceTargets.clear();
+        unavailableSources.clear();
         for (var source : supply.sources()) {
-            account.put(source.key(), new int[] {source.normalCount(), source.boxItems()});
+            sourceTargets.put(source.target().key(), source.target());
+            account.put(source.target().key(), source.looseCount());
         }
         enter(State.SELECT);
     }
@@ -330,26 +283,20 @@ public final class TransferAutomation {
         if (tripTaken >= tripCap) { walkToOutput(client); return; }
         int need = Math.min(tripCap - tripTaken, requested - delivered - tripTaken);
         if (need <= 0) { walkToOutput(client); return; }
-        var normalSource = nearestSource(client, 0);
-        if (normalSource != null) {
-            sourceMode = SourceMode.NORMAL;
-            sourceKey = normalSource;
-            pendingAmount = Math.min(need, account.get(normalSource)[0]);
-            walkToContainer(client, normalSource, State.WALK_TO_SOURCE);
+        if (!availableSources().isEmpty()) {
+            beginSourceWalk();
             return;
         }
-        var boxSource = nearestSource(client, 1);
-        if (boxSource != null) {
-            if (client.player.hasInfiniteMaterials()) {
-                fail(client, Ui.text("transfer.reason.creative_box"));
-                return;
-            }
-            sourceMode = SourceMode.BOX;
-            sourceKey = boxSource;
-            walkToContainer(client, boxSource, State.WALK_TO_SOURCE);
-            return;
-        }
-        fail(client, Ui.text("transfer.reason.supply", requested - delivered, 0));
+        if (tripTaken > 0) { walkToOutput(client); return; }
+        fail(client, unavailableSources.isEmpty() ? Ui.text("transfer.reason.supply", requested - delivered, 0)
+                : Ui.text("transfer.reason.no_source_path"));
+    }
+
+    private void beginSourceWalk() {
+        sourceKey = null;
+        highlight = null;
+        resetApproach();
+        enter(State.WALK_TO_SOURCE);
     }
 
     private List<CatalogStore.BoundChest> warehouseChests() {
@@ -361,46 +308,39 @@ public final class TransferAutomation {
         }
     }
 
-    private ChestKey nearestSource(Minecraft client, int index) {
-        var p = client.player.position();
-        ChestKey best = null;
-        double bestDistance = Double.MAX_VALUE;
-        for (var entry : account.entrySet()) {
-            if (entry.getValue()[index] <= 0) continue;
-            if (!entry.getKey().dimension().equals(level.dimension().identifier().toString())) continue;
-            double dx = entry.getKey().x() + 0.5 - p.x;
-            double dy = entry.getKey().y() + 0.5 - p.y;
-            double dz = entry.getKey().z() + 0.5 - p.z;
-            double distance = dx * dx + dy * dy + dz * dz;
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = entry.getKey();
-            }
-        }
-        return best;
+    private List<ChestKey> availableSources() {
+        return account.entrySet().stream().filter(e -> e.getValue() > 0 && !unavailableSources.contains(e.getKey()))
+                .map(Map.Entry::getKey).sorted(java.util.Comparator.comparingInt(ChestKey::x)
+                        .thenComparingInt(ChestKey::y).thenComparingInt(ChestKey::z)).toList();
     }
 
     // ------------------------------------------------------------------ walking
 
-    private void walkToContainer(Minecraft client, ChestKey key, State destination) {
-        highlight = new BlockPos(key.x(), key.y(), key.z());
-        message(client, destination == State.OPEN_SOURCE
-                ? Ui.text("transfer.progress_source", itemName, position(key), delivered, requested)
-                : Ui.text("transfer.walk", itemName, position(key)), true);
+    private void resetApproach() {
+        resetPath();
+        openRepaths = 0;
+        failedOpenStands.clear();
+    }
+
+    private void resetPath() {
+        route = null;
+        pathSearch = null;
         path = null;
         pathIndex = 0;
+        resetWalkProgress();
+        repaths = 0;
+        blockedEdges.clear();
+    }
+
+    private void resetWalkProgress() {
         stuckTicks = 0;
-        repathed = false;
-        enter(destination);
+        bestWalkDistance = Double.POSITIVE_INFINITY;
     }
 
     private void walkToOutput(Minecraft client) {
         highlight = new BlockPos(output.key().x(), output.key().y(), output.key().z());
         message(client, Ui.text("transfer.progress_output", itemName, position(output.key()), tripTaken), true);
-        path = null;
-        pathIndex = 0;
-        stuckTicks = 0;
-        repathed = false;
+        resetApproach();
         enter(State.WALK_TO_OUTPUT);
     }
 
@@ -412,25 +352,55 @@ public final class TransferAutomation {
         }
         if (client.gui.screen() != null) { fail(client, Ui.text("transfer.reason.interrupted")); return; }
         var player = client.player;
-        var world = new WorldView(level);
-        if (path == null) {
-            path = buildPath(client, player, world);
-            if (path == null) {
-                fail(client, Ui.text("transfer.reason.path", position(currentTarget())));
+        if (route == null && !initRoute(player)) {
+            walkFailed(client);
+            return;
+        }
+        if (!failedOpenStands.contains(player.blockPosition())) {
+            var access = route.access(player.getEyePosition());
+            if (access != null) {
+                input.drive(false, false);
+                arrive(client, arrival, access.target().key(), access.hit().getBlockPos());
                 return;
             }
-            pathIndex = 0;
-            stuckTicks = 0;
-            while (pathIndex < path.size() && reached(player, path.get(pathIndex))) pathIndex++;
-            if (pathIndex >= path.size()) { input.release(); arrive(client, arrival); return; }
         }
-        while (pathIndex < path.size() && reached(player, path.get(pathIndex))) {
+        if (path == null) {
+            if (pathSearch == null) {
+                if (!player.onGround() && stateTicks < 30) return;
+                pathSearch = buildSearch(player);
+                if (pathSearch == null) { walkFailed(client); return; }
+            }
+            if (!pathSearch.advance(PATH_SLICE)) return;
+            path = pathSearch.result();
+            boolean limit = pathSearch.limitReached();
+            pathSearch = null;
+            if (limit) {
+                // An individual retry is not evidence that the other candidates cannot be used.
+                if (state == State.WALK_TO_SOURCE && sourceKey != null) walkFailed(client);
+                else fail(client, Ui.text("transfer.reason.path_limit"));
+                return;
+            }
+            if (path == null) { walkFailed(client); return; }
+            pathIndex = 0;
+            resetWalkProgress();
+            if (route != null && state == State.WALK_TO_SOURCE) {
+                var goal = path.getLast();
+                var access = route.access(nodeEye(player, goal, new WorldView(level, blockedEdges)));
+                if (access != null) {
+                    highlight = access.hit().getBlockPos();
+                    message(client, Ui.text("transfer.walk", itemName, position(access.target().key())), true);
+                }
+            }
+        }
+        while (pathIndex < path.size() && reached(player, path.get(pathIndex),
+                route != null && pathIndex == path.size() - 1 ? 0.12 : 0.33)) {
             pathIndex++;
-            stuckTicks = 0;
+            resetWalkProgress();
         }
         if (pathIndex >= path.size()) {
-            input.release();
-            arrive(client, arrival);
+            input.drive(false, false);
+            // The server or world changed after planning; do not click through an obstruction.
+            retryPath(client);
             return;
         }
         var target = path.get(pathIndex);
@@ -456,72 +426,75 @@ public final class TransferAutomation {
             forward = false;
         }
         input.drive(forward, jump);
-        if (++stuckTicks > WALK_STUCK) {
-            if (!repathed) {
-                repathed = true;
-                path = null;
-                stuckTicks = 0;
-            } else {
-                fail(client, Ui.text("transfer.reason.path", position(currentTarget())));
-            }
+        double distance = horizontal + Math.abs(p.y - target.feet());
+        if (distance < bestWalkDistance - 0.06) {
+            bestWalkDistance = distance;
+            stuckTicks = 0;
+        } else if (++stuckTicks > WALK_STUCK) {
+            input.drive(false, false);
+            retryPath(client);
         }
     }
 
-    private BlockPos currentTarget() {
-        if (state == State.WALK_TO_OUTPUT) return new BlockPos(output.key().x(), output.key().y(), output.key().z());
-        if (state == State.WALK_TO_BOX && boxPos != null) return boxPos;
-        if (sourceKey != null) return new BlockPos(sourceKey.x(), sourceKey.y(), sourceKey.z());
-        return new BlockPos(output.key().x(), output.key().y(), output.key().z());
+    private void retryPath(Minecraft client) {
+        if (++repaths > 2) { walkFailed(client); return; }
+        if (path != null && pathIndex > 0 && pathIndex < path.size()) {
+            blockedEdges.add(new WalkEdge(path.get(pathIndex - 1), path.get(pathIndex)));
+        }
+        route = null;
+        pathSearch = null;
+        path = null;
+        pathIndex = 0;
+        resetWalkProgress();
     }
 
-    private void arrive(Minecraft client, State arrival) {
-        enter(arrival);
-        if (arrival == State.OPEN_SOURCE || arrival == State.OPEN_SOURCE_RETURN) {
-            openPos = new BlockPos(sourceKey.x(), sourceKey.y(), sourceKey.z());
-        } else if (arrival == State.OPEN_OUTPUT) {
-            openPos = new BlockPos(output.key().x(), output.key().y(), output.key().z());
+    private void walkFailed(Minecraft client) {
+        if (state == State.WALK_TO_SOURCE) {
+            if (sourceKey != null) unavailableSources.add(sourceKey);
+            else unavailableSources.addAll(availableSources());
+            enter(State.SELECT);
+        } else {
+            fail(client, Ui.text("transfer.reason.path", position(highlight)));
         }
+    }
+
+    private boolean initRoute(LocalPlayer player) {
+        var targets = switch (state) {
+            case WALK_TO_SOURCE -> sourceKey == null ? availableSources()
+                    .stream().map(sourceTargets::get).toList() : List.of(sourceTargets.get(sourceKey));
+            case WALK_TO_OUTPUT -> List.of(outputTarget);
+            default -> List.<ContainerLookup.Found>of();
+        };
+        route = new ContainerRoute(level, player, targets);
+        return !route.empty();
+    }
+
+    private void arrive(Minecraft client, State arrival, ChestKey key, BlockPos hitBlock) {
+        if (arrival == State.OPEN_SOURCE) {
+            sourceKey = key;
+            pendingAmount = Math.min(Math.min(tripCap - tripTaken, requested - delivered - tripTaken), account.get(key));
+            message(client, Ui.text("transfer.progress_source", itemName, position(key), delivered, requested), true);
+        }
+        highlight = hitBlock;
+        openPos = hitBlock;
         openTries = 0;
+        resetPath();
+        enter(arrival);
     }
 
-    private List<PathPlanner.Node> buildPath(Minecraft client, LocalPlayer player, WorldView world) {
+    private PathPlanner.Search buildSearch(LocalPlayer player) {
+        var world = new WorldView(level, blockedEdges);
         var start = startNode(player, world);
         if (start == null) return null;
-        if (state == State.WALK_TO_OUTPUT || state == State.WALK_TO_SOURCE || state == State.WALK_TO_SOURCE_RETURN) {
-            var key = state == State.WALK_TO_OUTPUT ? output.key() : sourceKey;
-            if (key == null) return null;
-            var pos = new BlockPos(key.x(), key.y(), key.z());
-            var found = ContainerLookup.at(level, pos);
-            if (found == null) return null;
-            var blocks = new ArrayList<BlockPos>(2);
-            blocks.add(new BlockPos(found.key().x(), found.key().y(), found.key().z()));
-            if (found.other() != null) blocks.add(found.other());
-            int cy = key.y();
-            var goal = new java.util.function.Predicate<PathPlanner.Node>() {
-                @Override public boolean test(PathPlanner.Node n) { return adjacent(n, blocks) && n.feet() >= cy - 2.0 && n.feet() <= cy + 3.0; }
-            };
-            int cx = key.x();
-            int cz = key.z();
-            return PathPlanner.find(world, start, goal,
-                    n -> 10 * Math.max(0, Math.abs(n.x() - cx) + Math.abs(n.z() - cz) - 1), PATH_BUDGET);
-        }
-        if (state == State.WALK_TO_BOX && boxPos != null) {
-            var target = boxPos;
-            return PathPlanner.find(world, start,
-                    n -> n.x() == target.getX() && n.z() == target.getZ(),
-                    n -> 10 * (Math.abs(n.x() - target.getX()) + Math.abs(n.z() - target.getZ())), PATH_BUDGET);
-        }
-        return null;
+        var goals = route;
+        return new PathPlanner.Search(world, start,
+                n -> !failedOpenStands.contains(BlockPos.containing(n.x() + 0.5, world.surface(n.x(), n.y2(), n.z()) + 1.0e-4,
+                        n.z() + 0.5)) && goals.access(nodeEye(player, n, world)) != null,
+                goals::estimate, PATH_BUDGET);
     }
 
-    private static boolean adjacent(PathPlanner.Node n, List<BlockPos> blocks) {
-        for (var b : blocks) {
-            if (n.x() == b.getX() && n.z() == b.getZ()) return false;
-        }
-        for (var b : blocks) {
-            if (Math.abs(n.x() - b.getX()) + Math.abs(n.z() - b.getZ()) == 1) return true;
-        }
-        return false;
+    private static Vec3 nodeEye(LocalPlayer player, PathPlanner.Node node, WorldView world) {
+        return new Vec3(node.x() + 0.5, world.surface(node.x(), node.y2(), node.z()) + player.getEyeHeight(), node.z() + 0.5);
     }
 
     private static PathPlanner.Node startNode(LocalPlayer player, WorldView world) {
@@ -546,10 +519,10 @@ public final class TransferAutomation {
         return best;
     }
 
-    private static boolean reached(LocalPlayer player, PathPlanner.Node node) {
+    private static boolean reached(LocalPlayer player, PathPlanner.Node node, double radius) {
         double dx = node.x() + 0.5 - player.getX();
         double dz = node.z() + 0.5 - player.getZ();
-        return dx * dx + dz * dz < 0.33 * 0.33 && Math.abs(player.getY() - node.feet()) < 0.5 && player.onGround();
+        return dx * dx + dz * dz < radius * radius && Math.abs(player.getY() - node.feet()) < 0.5 && player.onGround();
     }
 
     // ------------------------------------------------------------------ opening menus
@@ -566,6 +539,10 @@ public final class TransferAutomation {
             openTries = 0;
             if (menuWait > 0) {
                 if (--menuWait > 0) return;
+                if (ContainerRoute.target(level, expectedOpenTarget()) == null) {
+                    fail(client, Ui.text("transfer.reason.open", position(openPos)));
+                    return;
+                }
                 onMenuOpened(client, menu, containerSize(menu), afterOpen);
                 return;
             }
@@ -578,45 +555,57 @@ public final class TransferAutomation {
             return;
         }
         if (stateTicks == 1 || stateTicks == 22 || stateTicks == 44) {
-            if (stateTicks == 22 || stateTicks == 44) openTries++;
-            if (openPos == null) { fail(client, Ui.text("transfer.reason.open", "?")); return; }
-            face(player, openPos);
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND,
-                    new BlockHitResult(Vec3.atCenterOf(openPos), Direction.UP, openPos, false));
+            if (openPos == null) { openFailed(client); return; }
+            var target = ContainerRoute.target(level, expectedOpenTarget());
+            var hit = target == null ? null : ContainerRoute.hit(level, player, player.getEyePosition(),
+                    player.blockInteractionRange(), target);
+            if (hit == null) { openFailed(client); return; }
+            openPos = hit.getBlockPos();
+            openTries++;
+            face(player, hit.getLocation());
+            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
         }
-        if (stateTicks > OPEN_TIMEOUT && openTries >= 2) {
-            fail(client, Ui.text("transfer.reason.open", position(openPos)));
+        if (stateTicks > OPEN_TIMEOUT && openTries > 0) openFailed(client);
+    }
+
+    private ContainerLookup.Found expectedOpenTarget() {
+        return state == State.OPEN_OUTPUT ? outputTarget : sourceTargets.get(sourceKey);
+    }
+
+    private void openFailed(Minecraft client) {
+        if (client.player.containerMenu == client.player.inventoryMenu && client.gui.screen() == null) {
+            State retry = switch (state) {
+                case OPEN_SOURCE -> State.WALK_TO_SOURCE;
+                case OPEN_OUTPUT -> State.WALK_TO_OUTPUT;
+                default -> null;
+            };
+            if (retry != null && openRepaths < 2 && ContainerRoute.target(level, expectedOpenTarget()) != null) {
+                openRepaths++;
+                failedOpenStands.add(client.player.blockPosition());
+                resetPath();
+                enter(retry);
+                return;
+            }
+            if (state == State.OPEN_SOURCE) {
+                unavailableSources.add(sourceKey);
+                enter(State.SELECT);
+                return;
+            }
         }
+        fail(client, Ui.text("transfer.reason.open", position(openPos)));
     }
 
     private void onMenuOpened(Minecraft client, AbstractContainerMenu menu, int containerSize, State afterOpen) {
         if (afterOpen == State.TAKE_SOURCE) {
-            if (sourceMode == SourceMode.NORMAL) {
-                run = beginRun(client, menu, containerSize, true, pendingAmount);
-                if (run == null) return;
-                enter(State.TAKE_SOURCE);
-            } else {
-                swapStage = 0;
-                swapTicks = 0;
-                enter(State.SWAP_BOX);
-            }
-        } else if (afterOpen == State.TAKE_BOX) {
-            int boxCount = countItem(menu, containerSize, itemId);
-            int k = Math.min(Math.min(tripCap - tripTaken, requested - delivered - tripTaken), boxCount);
-            if (k <= 0) { fail(client, Ui.text("transfer.reason.box")); return; }
-            pendingAmount = k;
-            run = beginRun(client, menu, containerSize, true, k);
-            if (run == null) return;
-            enter(State.TAKE_BOX);
+            int now = countItem(menu, containerSize, itemId);
+            account.put(sourceKey, now);
+            pendingAmount = Math.min(pendingAmount, now);
+            if (pendingAmount == 0) { closeMenu(client, AfterClose.SELECT); return; }
+            run = beginRun(client, menu, containerSize, true, pendingAmount);
+            if (run != null) enter(State.TAKE_SOURCE);
         } else if (afterOpen == State.PUT_OUTPUT) {
             run = beginRun(client, menu, containerSize, false, tripTaken);
-            if (run == null) return;
-            enter(State.PUT_OUTPUT);
-        } else if (afterOpen == State.RETURN_BOX) {
-            returnStage = 0;
-            returnInvSlot = -1;
-            returnTargetSlot = -1;
-            enter(State.RETURN_BOX);
+            if (run != null) enter(State.PUT_OUTPUT);
         }
     }
 
@@ -633,19 +622,16 @@ public final class TransferAutomation {
     }
 
     private void onClosed(Minecraft client) {
-        var player = client.player;
         switch (closeNext) {
             case SELECT -> enter(State.SELECT);
-            case PLACE_BOX -> {
-                if (boxHotbar >= 0) player.getInventory().setSelectedSlot(boxHotbar);
-                triedSpots.clear();
-                placeAttempts = 0;
-                enter(State.PLACE_BOX);
-            }
-            case BREAK_BOX -> enter(State.BREAK_BOX);
             case TRIP_END -> {
-                if (delivered >= requested) {
+                if (delivered >= requested && !cancelRequested && orderIndex + 1 < order.size()) {
                     finish(client, Ui.text("transfer.done", delivered, itemName, position(output.key())), false);
+                    startLine(client, server, level, catalog, region, output, order, orderIndex + 1);
+                } else if (delivered >= requested && !cancelRequested) {
+                    String done = order.size() > 1 ? Ui.text("order.done", order.size(), position(output.key()))
+                            : Ui.text("transfer.done", delivered, itemName, position(output.key()));
+                    finish(client, done, false);
                 } else if (cancelRequested) {
                     finish(client, Ui.text("transfer.cancelled", delivered), false);
                 } else {
@@ -722,7 +708,7 @@ public final class TransferAutomation {
                     && TransferPlanner.count(view.slots(), containerSize, containerSize + 36, itemId) == run.beforeInventory - run.amount);
             if (!ok) { fail(client, Ui.text("transfer.reason.verify")); return; }
             run = null;
-            onRunDone(client, purpose, containerSize);
+            onRunDone(client, purpose);
             return;
         }
         long fingerprint = viewFingerprint(view);
@@ -752,26 +738,18 @@ public final class TransferAutomation {
             return;
         }
         var click = step.click();
-        if (view.cursor().empty() && click.action() == TransferPlanner.Action.PICKUP && click.button() == 0) {
+        if (view.cursor().empty() && click.action() == TransferPlanner.Action.PICKUP) {
             if (run.take && click.slot() < containerSize) run.pickSlot = click.slot();
             if (!run.take && click.slot() >= containerSize) run.pickSlot = click.slot();
         }
         applyClick(client, menu, click);
     }
 
-    private void onRunDone(Minecraft client, MenuPurpose purpose, int containerSize) {
+    private void onRunDone(Minecraft client, MenuPurpose purpose) {
         if (purpose == MenuPurpose.SOURCE_TAKE) {
-            var entry = account.get(sourceKey);
-            if (entry != null) entry[0] = Math.max(0, entry[0] - pendingAmount);
+            account.computeIfPresent(sourceKey, (key, count) -> Math.max(0, count - pendingAmount));
             tripTaken += pendingAmount;
             closeMenu(client, AfterClose.SELECT);
-        } else if (purpose == MenuPurpose.BOX_TAKE) {
-            var entry = account.get(sourceKey);
-            if (entry != null) entry[1] = Math.max(0, entry[1] - pendingAmount);
-            tripTaken += pendingAmount;
-            expectedBoxSignature = boxSignatureOfMenu(boxItemId, client.player.containerMenu, containerSize);
-            expectedPreexisting = countBoxInInventory(client.player, expectedBoxSignature);
-            closeMenu(client, AfterClose.BREAK_BOX);
         } else {
             delivered += tripTaken;
             tripTaken = 0;
@@ -785,317 +763,10 @@ public final class TransferAutomation {
         client.gameMode.handleContainerInput(menu.containerId, click.slot(), click.button(), input, client.player);
     }
 
-    private void applySwap(Minecraft client, AbstractContainerMenu menu, int slot, int hotbar) {
-        client.gameMode.handleContainerInput(menu.containerId, slot, hotbar, ContainerInput.SWAP, client.player);
-    }
-
-    // ------------------------------------------------------------------ shulker box handling
-
-    private ItemStack boxStackBefore;
-
-    private void tickSwapBox(Minecraft client) {
-        var player = client.player;
-        var menu = player.containerMenu;
-        int containerSize = containerSize(menu);
-        if (menu == player.inventoryMenu || containerSize <= 0) {
-            fail(client, Ui.text("transfer.reason.interrupted"));
-            return;
-        }
-        swapTicks++;
-        if (swapStage == 0) {
-            int boxSlot = -1;
-            for (int i = 0; i < containerSize; i++) {
-                var stack = menu.slots.get(i).getItem();
-                if (TransferSupplyReader.isShulker(stack) && TransferSupplyReader.contentCount(stack, itemId) > 0) {
-                    boxSlot = i;
-                    break;
-                }
-            }
-            if (boxSlot < 0) { fail(client, Ui.text("transfer.reason.supply_changed")); return; }
-            boxStackBefore = menu.slots.get(boxSlot).getItem().copy();
-            boxItemId = TransferSupplyReader.itemId(boxStackBefore);
-            boxOriginalCount = TransferSupplyReader.contentCount(boxStackBefore, itemId);
-            boxOriginSlot = boxSlot;
-            int hotbar = -1;
-            for (int h = 0; h < 9; h++) {
-                if (menu.slots.get(containerSize + 27 + h).getItem().isEmpty()) { hotbar = h; break; }
-            }
-            if (hotbar >= 0) { startSwap(client, menu, hotbar); return; }
-            // No empty hotbar slot: shift-click fills the hotbar first, so move one hotbar stack into an
-            // empty main inventory slot (the trip capacity reserved one empty slot for the box).
-            int mainEmpty = -1;
-            for (int i = 0; i < 27; i++) {
-                if (menu.slots.get(containerSize + i).getItem().isEmpty()) { mainEmpty = i; break; }
-            }
-            int selected = player.getInventory().getSelectedSlot();
-            int toFree = -1;
-            for (int h = 8; h >= 0; h--) {
-                if (h != selected && !menu.slots.get(containerSize + 27 + h).getItem().isEmpty()) { toFree = h; break; }
-            }
-            if (toFree < 0) {
-                for (int h = 0; h < 9; h++) {
-                    if (!menu.slots.get(containerSize + 27 + h).getItem().isEmpty()) { toFree = h; break; }
-                }
-            }
-            if (mainEmpty < 0 || toFree < 0) { fail(client, Ui.text("transfer.reason.hotbar")); return; }
-            freeHotbarSlot = toFree;
-            freeMainSlot = mainEmpty;
-            client.gameMode.handleContainerInput(menu.containerId, containerSize + 27 + toFree, 0,
-                    ContainerInput.PICKUP, player);
-            swapStage = 1;
-            swapTicks = 0;
-            return;
-        }
-        if (swapStage == 1) {
-            if (swapTicks < 2) return;
-            if (menu.getCarried().isEmpty()) { fail(client, Ui.text("transfer.reason.box")); return; }
-            client.gameMode.handleContainerInput(menu.containerId, containerSize + freeMainSlot, 0,
-                    ContainerInput.PICKUP, player);
-            swapStage = 2;
-            swapTicks = 0;
-            return;
-        }
-        if (swapStage == 2) {
-            if (swapTicks < 3) return;
-            if (!menu.getCarried().isEmpty()
-                    || !menu.slots.get(containerSize + 27 + freeHotbarSlot).getItem().isEmpty()) {
-                if (swapTicks > 15) fail(client, Ui.text("transfer.reason.hotbar"));
-                return;
-            }
-            startSwap(client, menu, freeHotbarSlot);
-            return;
-        }
-        if (swapStage == 3) {
-            if (swapTicks < 4) return;
-            var moved = menu.slots.get(containerSize + 27 + boxHotbar).getItem();
-            if (!TransferSupplyReader.signature(moved).equals(TransferSupplyReader.signature(boxStackBefore))) {
-                if (swapTicks > 12) fail(client, Ui.text("transfer.reason.box"));
-                return;
-            }
-            message(client, Ui.text("transfer.progress_box", position(sourceKey), itemName), true);
-            closeMenu(client, AfterClose.PLACE_BOX);
-        }
-    }
-
-    private void startSwap(Minecraft client, AbstractContainerMenu menu, int hotbar) {
-        boxHotbar = hotbar;
-        boxInFlight = true;
-        applySwap(client, menu, boxOriginSlot, hotbar);
-        swapStage = 3;
-        swapTicks = 0;
-    }
-
-    private void tickPlaceBox(Minecraft client) {
-        var player = client.player;
-        var inventory = player.getInventory();
-        if (client.gui.screen() != null) {
-            // The support block opened a screen (workstation etc.) instead of letting the box be placed.
-            client.gui.setScreen(null);
-            placeFailed(client);
-            return;
-        }
-        if (boxPos == null) {
-            var selected = inventory.getSelectedItem();
-            if (!TransferSupplyReader.isShulker(selected)
-                    || TransferSupplyReader.contentCount(selected, itemId) != boxOriginalCount) {
-                fail(client, Ui.text("transfer.reason.place"));
-                return;
-            }
-            var spot = findPlaceSpot(player);
-            if (spot == null) { fail(client, Ui.text("transfer.reason.place")); return; }
-            boxPos = spot;
-            face(player, spot);
-            var support = spot.below();
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(
-                    new Vec3(spot.getX() + 0.5, spot.getY(), spot.getZ() + 0.5), Direction.UP, support, false));
-            return;
-        }
-        if (stateTicks < 3) return;
-        if (level.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock) {
-            enter(State.OPEN_BOX);
-            openPos = boxPos;
-            openTries = 0;
-            return;
-        }
-        if (stateTicks > 12) placeFailed(client);
-    }
-
-    private void placeFailed(Minecraft client) {
-        if (boxPos != null) triedSpots.add(boxPos);
-        boxPos = null;
-        placeAttempts++;
-        if (placeAttempts >= 4) { fail(client, Ui.text("transfer.reason.place")); return; }
-        stateTicks = 0;
-    }
-
-    private BlockPos findPlaceSpot(LocalPlayer player) {
-        var eye = player.getEyePosition();
-        var origin = player.blockPosition();
-        BlockPos best = null;
-        double bestDistance = Double.MAX_VALUE;
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dz = -3; dz <= 3; dz++) {
-                for (int dy = -1; dy <= 2; dy++) {
-                    var pos = origin.offset(dx, dy, dz);
-                    if (!level.isLoaded(pos)) continue;
-                    if (pos.equals(origin) || pos.equals(origin.above())) continue;
-                    if (triedSpots.contains(pos)) continue;
-                    if (!level.getBlockState(pos).isAir() || !level.getBlockState(pos.above()).isAir()) continue;
-                    if (!level.getFluidState(pos).isEmpty()) continue;
-                    var support = pos.below();
-                    var supportState = level.getBlockState(support);
-                    if (!supportState.isFaceSturdy(level, support, Direction.UP)) continue;
-                    if (supportState.hasBlockEntity()) continue;
-                    var supportBlock = supportState.getBlock();
-                    if (supportBlock instanceof ChestBlock || supportBlock instanceof BarrelBlock
-                            || supportBlock instanceof ShulkerBoxBlock || supportBlock instanceof CraftingTableBlock
-                            || supportBlock instanceof AnvilBlock || supportBlock instanceof GrindstoneBlock
-                            || supportBlock instanceof StonecutterBlock || supportBlock instanceof LoomBlock
-                            || supportBlock instanceof CartographyTableBlock
-                            || supportBlock instanceof SmithingTableBlock || supportBlock instanceof NoteBlock
-                            || supportBlock instanceof LeverBlock || supportBlock instanceof ButtonBlock
-                            || supportBlock instanceof DoorBlock || supportBlock instanceof TrapDoorBlock
-                            || supportBlock instanceof FenceGateBlock || supportBlock instanceof CakeBlock
-                            || supportBlock instanceof FlowerPotBlock || supportBlock instanceof ComposterBlock
-                            || supportBlock instanceof BellBlock || supportBlock instanceof RespawnAnchorBlock
-                            || supportBlock instanceof BedBlock || supportBlock instanceof SignBlock) continue;
-                    double distance = eye.distanceTo(Vec3.atCenterOf(pos));
-                    if (distance > 3.6 || distance >= bestDistance) continue;
-                    bestDistance = distance;
-                    best = pos;
-                }
-            }
-        }
-        return best;
-    }
-
-    private void tickBreakBox(Minecraft client) {
-        var player = client.player;
-        if (boxPos == null) { fail(client, Ui.text("transfer.reason.break")); return; }
-        if (!(level.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock)) {
-            stopDestroy(client);
-            enter(State.PICKUP_BOX);
-            return;
-        }
-        if (stateTicks == 1) {
-            face(player, boxPos);
-            client.gameMode.startDestroyBlock(boxPos, Direction.UP);
-            return;
-        }
-        // continueDestroyBlock also returns true while the break delay is counting down, so the block state
-        // decides when the shulker box is really gone.
-        client.gameMode.continueDestroyBlock(boxPos, Direction.UP);
-        if (!(level.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock)) {
-            stopDestroy(client);
-            enter(State.PICKUP_BOX);
-            return;
-        }
-        if (stateTicks > 240) { fail(client, Ui.text("transfer.reason.break")); }
-    }
-
-    private void tickPickup(Minecraft client, boolean afterWalk) {
-        if (countBoxInInventory(client.player, expectedBoxSignature) > expectedPreexisting) {
-            boxPos = null;
-            var key = sourceKey;
-            highlight = new BlockPos(key.x(), key.y(), key.z());
-            message(client, Ui.text("transfer.progress_return", itemName, position(key)), true);
-            path = null;
-            pathIndex = 0;
-            stuckTicks = 0;
-            repathed = false;
-            enter(State.WALK_TO_SOURCE_RETURN);
-            return;
-        }
-        if (!afterWalk) {
-            if (stateTicks >= 12) {
-                path = null;
-                pathIndex = 0;
-                stuckTicks = 0;
-                repathed = false;
-                enter(State.WALK_TO_BOX);
-            }
-            return;
-        }
-        if (stateTicks > 80) fail(client, Ui.text("transfer.reason.pickup"));
-    }
-
-    private static int countBoxInInventory(LocalPlayer player, String signature) {
-        var inventory = player.getInventory();
-        int count = 0;
-        for (int i = 0; i < inventory.getContainerSize(); i++) {
-            if (signature.equals(TransferSupplyReader.signature(inventory.getItem(i)))) count++;
-        }
-        return count;
-    }
-
-    private void tickReturnBox(Minecraft client) {
-        var player = client.player;
-        var menu = player.containerMenu;
-        int containerSize = containerSize(menu);
-        if (menu == player.inventoryMenu || containerSize <= 0) {
-            fail(client, Ui.text("transfer.reason.interrupted"));
-            return;
-        }
-        var carried = menu.getCarried();
-        if (returnStage == 0) {
-            if (carried != null && !carried.isEmpty()) { fail(client, Ui.text("transfer.reason.verify")); return; }
-            int slot = -1;
-            for (int i = containerSize; i < containerSize + 36 && i < menu.slots.size(); i++) {
-                if (expectedBoxSignature.equals(TransferSupplyReader.signature(menu.slots.get(i).getItem()))) {
-                    slot = i;
-                    break;
-                }
-            }
-            if (slot < 0) { fail(client, Ui.text("transfer.reason.box")); return; }
-            returnInvSlot = slot;
-            client.gameMode.handleContainerInput(menu.containerId, slot, 0, ContainerInput.PICKUP, player);
-            returnStage = 1;
-            return;
-        }
-        if (returnStage == 1) {
-            if (stateTicks < 2) return;
-            if (!expectedBoxSignature.equals(TransferSupplyReader.signature(carried))) {
-                fail(client, Ui.text("transfer.reason.verify"));
-                return;
-            }
-            int target = -1;
-            if (boxOriginSlot >= 0 && boxOriginSlot < containerSize
-                    && menu.slots.get(boxOriginSlot).getItem().isEmpty()) {
-                target = boxOriginSlot;
-            } else {
-                for (int i = 0; i < containerSize; i++) {
-                    if (menu.slots.get(i).getItem().isEmpty()) { target = i; break; }
-                }
-            }
-            if (target < 0) {
-                client.gameMode.handleContainerInput(menu.containerId, returnInvSlot, 0, ContainerInput.PICKUP, player);
-                fail(client, Ui.text("transfer.reason.room_changed"));
-                return;
-            }
-            returnTargetSlot = target;
-            client.gameMode.handleContainerInput(menu.containerId, target, 0, ContainerInput.PICKUP, player);
-            returnStage = 2;
-            return;
-        }
-        if (stateTicks < 4) return;
-        if (!carried.isEmpty()) {
-            if (stateTicks > 20) fail(client, Ui.text("transfer.reason.verify"));
-            return;
-        }
-        var placed = menu.slots.get(returnTargetSlot).getItem();
-        if (!expectedBoxSignature.equals(TransferSupplyReader.signature(placed))) {
-            fail(client, Ui.text("transfer.reason.verify"));
-            return;
-        }
-        boxInFlight = false;
-        closeMenu(client, AfterClose.SELECT);
-    }
-
     // ------------------------------------------------------------------ menu helpers
 
     private static int containerSize(AbstractContainerMenu menu) {
         if (menu instanceof ChestMenu chest) return chest.getRowCount() * 9;
-        if (menu instanceof ShulkerBoxMenu) return 27;
         return 0;
     }
 
@@ -1131,17 +802,6 @@ public final class TransferAutomation {
         return hash;
     }
 
-    private static String boxSignatureOfMenu(String boxItemId, AbstractContainerMenu menu, int containerSize) {
-        var map = new java.util.TreeMap<String, Integer>();
-        for (int i = 0; i < containerSize && i < menu.slots.size(); i++) {
-            ItemStack stack = menu.slots.get(i).getItem();
-            if (stack.isEmpty()) continue;
-            String id = TransferSupplyReader.itemId(stack);
-            if (id != null) map.merge(id, stack.getCount(), Integer::sum);
-        }
-        return TransferSupplyReader.shulkerSignature(boxItemId, map);
-    }
-
     private static int countItem(AbstractContainerMenu menu, int containerSize, String item) {
         int total = 0;
         for (int i = 0; i < containerSize && i < menu.slots.size(); i++) {
@@ -1165,15 +825,11 @@ public final class TransferAutomation {
         return plannerStack(stack);
     }
 
-    private static void stopDestroy(Minecraft client) {
-        if (client.gameMode != null && client.gameMode.isDestroying()) client.gameMode.stopDestroyBlock();
-    }
-
-    private static void face(LocalPlayer player, BlockPos pos) {
+    private static void face(LocalPlayer player, Vec3 point) {
         var eye = player.getEyePosition();
-        double dx = pos.getX() + 0.5 - eye.x;
-        double dy = pos.getY() + 0.5 - eye.y;
-        double dz = pos.getZ() + 0.5 - eye.z;
+        double dx = point.x - eye.x;
+        double dy = point.y - eye.y;
+        double dz = point.z - eye.z;
         double horizontal = Math.sqrt(dx * dx + dz * dz);
         player.setYRot((float) Math.toDegrees(Math.atan2(-dx, dz)));
         player.setXRot((float) Math.toDegrees(-Math.atan2(dy, horizontal)));
@@ -1186,6 +842,7 @@ public final class TransferAutomation {
     }
 
     private void message(Minecraft client, String text, boolean record) {
+        if (order.size() > 1) text = Ui.text("order.progress", orderIndex + 1, order.size(), text);
         if (record) progress = text;
         client.gui.hud.setOverlayMessage(Component.literal(text), false);
     }
@@ -1193,7 +850,6 @@ public final class TransferAutomation {
     private void fail(Minecraft client, String reason) {
         String text = tripTaken > 0 ? Ui.text("transfer.failed_carry", reason, delivered, tripTaken)
                 : Ui.text("transfer.failed", reason, delivered);
-        if (boxInFlight) text = text + Ui.text("transfer.box_note");
         finish(client, text, true);
     }
 
@@ -1204,7 +860,9 @@ public final class TransferAutomation {
             if (player.containerMenu != null && player.containerMenu != player.inventoryMenu) {
                 player.closeContainer();
             }
-            stopDestroy(client);
+        }
+        if (order.size() > 1 && (error || cancelRequested)) {
+            text = Ui.text("order.stopped", itemName, orderIndex, order.size(), text);
         }
         client.gui.hud.setOverlayMessage(Component.literal(text), false);
         System.getLogger("B23-CSA").log(error ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
@@ -1227,8 +885,36 @@ public final class TransferAutomation {
         private final ClientLevel level;
         private final Map<Long, Boolean> standable = new HashMap<>();
         private final Map<Long, Boolean> headroom = new HashMap<>();
+        private final Map<Long, Double> surfaces = new HashMap<>();
+        private final java.util.Set<WalkEdge> blockedEdges;
 
-        WorldView(ClientLevel level) { this.level = level; }
+        WorldView(ClientLevel level, java.util.Set<WalkEdge> blockedEdges) {
+            this.level = level;
+            this.blockedEdges = blockedEdges;
+        }
+
+        @Override public boolean canMove(PathPlanner.Node from, PathPlanner.Node to) {
+            if (blockedEdges.contains(new WalkEdge(from, to))) return false;
+            if (from.x() == to.x() || from.z() == to.z()) return true;
+            double start = surface(from.x(), from.y2(), from.z());
+            double end = surface(to.x(), to.y2(), to.z());
+            double middle = (start + end) * 0.5;
+            // Cover the diagonal with two swept AABBs rather than testing only four cell centers.
+            return clearSweep(from.x() + 0.5, start, from.z() + 0.5, (from.x() + to.x() + 1.0) * 0.5, middle,
+                    (from.z() + to.z() + 1.0) * 0.5)
+                    && clearSweep((from.x() + to.x() + 1.0) * 0.5, middle, (from.z() + to.z() + 1.0) * 0.5,
+                    to.x() + 0.5, end, to.z() + 0.5);
+        }
+
+        private boolean clearSweep(double x0, double y0, double z0, double x1, double y1, double z1) {
+            return level.noCollision(new AABB(Math.min(x0, x1) - 0.3, Math.max(y0, y1), Math.min(z0, z1) - 0.3,
+                    Math.max(x0, x1) + 0.3, Math.max(y0, y1) + 1.8, Math.max(z0, z1) + 0.3));
+        }
+
+        double surface(int x, int y2, int z) {
+            standable(x, y2, z);
+            return surfaces.getOrDefault(key(x, y2, z), y2 / 2.0);
+        }
 
         @Override public boolean standable(int x, int y2, int z) {
             long key = key(x, y2, z);
@@ -1279,6 +965,7 @@ public final class TransferAutomation {
                         || state.getBlock() instanceof SweetBerryBushBlock
                         || state.getBlock() instanceof PowderSnowBlock) return false;
             }
+            surfaces.put(key(x, y2, z), surface);
             return true;
         }
 
