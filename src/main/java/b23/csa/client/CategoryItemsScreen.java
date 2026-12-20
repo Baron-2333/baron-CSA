@@ -22,6 +22,7 @@ final class CategoryItemsScreen extends Screen {
     private Component status;
     private int statusColor;
     private int page, cols, rows, pageSize, cellW, left, top, inner, footer, gridTop;
+    private boolean compact;
     private Button previous, next, chestsButton;
 
     CategoryItemsScreen(CatalogStore catalog, String region, String category, BooleanSupplier valid, Runnable back,
@@ -44,19 +45,25 @@ final class CategoryItemsScreen extends Screen {
         inner = Math.max(160, frame.width() - 24);
         top = frame.top();
         footer = frame.top() + frame.height() - 26;
-        gridTop = top + 76;
+        compact = Layout.compact(frame.height());
+        gridTop = top + Layout.categoryGridTop(frame.height(), inner);
         cols = Layout.columns(inner, 132);
         cellW = Math.max(80, inner / cols);
-        rows = Math.max(1, (footer - gridTop - 2) / CELL_HEIGHT);
+        rows = Layout.rows(footer, gridTop, CELL_HEIGHT);
         pageSize = cols * rows;
         page = Math.min(page, pages() - 1);
 
         int gap = 4;
-        int buttonW = Math.max(40, (inner - gap * 2) / 3);
-        button("items.add", left, top + 38, buttonW, this::pickItems);
-        button("items.add_chests", left + buttonW + gap, top + 38, buttonW, this::pickChests);
-        chestsButton = button("items.view_chests", left + (buttonW + gap) * 2, top + 38,
-                inner - (buttonW + gap) * 2, this::viewChests);
+        boolean singleRow = compact && inner >= 240;
+        int firstAction = top + (compact ? 23 : 34);
+        int buttonW = (inner - gap * (singleRow ? 3 : 1)) / (singleRow ? 4 : 2);
+        int secondRow = singleRow ? firstAction : firstAction + 23;
+        int secondX = singleRow ? left + 2 * (buttonW + gap) : left;
+        button("items.add", left, firstAction, buttonW, this::pickItems);
+        button("items.add_chests", left + buttonW + gap, firstAction, buttonW, this::pickChests);
+        chestsButton = button("items.view_chests", secondX, secondRow, buttonW, this::viewChests);
+        button("items.delete_chests", secondX + buttonW + gap, secondRow, buttonW, this::viewChests)
+                .active = !chests.isEmpty();
         int nav = Math.min(70, (inner - 84) / 2);
         previous = button("region.previous", left, footer, nav, () -> { page--; updateNavigation(); });
         next = button("region.next", left + nav + 4, footer, nav, () -> { page++; updateNavigation(); });
@@ -105,7 +112,7 @@ final class CategoryItemsScreen extends Screen {
                 Component.empty(), RegionFlow.STATUS_COLOR));
     }
 
-    private int pages() { return items.isEmpty() ? 1 : 1 + (items.size() - 1) / pageSize; }
+    private int pages() { return items.isEmpty() || pageSize == 0 ? 1 : 1 + (items.size() - 1) / pageSize; }
 
     private void updateNavigation() {
         previous.active = page > 0;
@@ -124,11 +131,11 @@ final class CategoryItemsScreen extends Screen {
         graphics.fill(left - 12, top, left + inner + 12, footer + 26, 0xEE18212B);
         graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
         graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
-        line(graphics, Ui.text("categories.region", region), top + 24, 0xFFB9C9D8);
+        if (!compact) line(graphics, Ui.text("categories.region", region), top + 24, 0xFFB9C9D8);
         String summary = status.getString();
         line(graphics, summary.isEmpty()
                 ? (items.isEmpty() ? Ui.text("items.empty") : Ui.text("items.count", items.size()))
-                : summary, top + 62, statusColor);
+                : summary, gridTop - 13, statusColor);
         int first = page * pageSize;
         for (int i = 0; i < pageSize && first + i < items.size(); i++) {
             int col = i % cols;

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "b23_csa",
-  "version": "0.1.0-dev.11",
+  "version": "0.1.0-dev.12",
   "name": "B23-CSA",
   "description": "Client-side item categorization and warehouse inventory for Minecraft.",
   "environment": "client",

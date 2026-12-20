@@ -70,10 +70,16 @@ public final class CatalogStoreTest {
         check(badKind, "Unknown container kinds rejected");
         check(reopened.findChest(chestB).size() == 1
                 && reopened.findChest(chestB).get(0).category().equals("木板"), "Chest lookup finds its category");
+        check(reopened.warehouseChests("仓库一").containsAll(List.of(boundA, boundB, boundC)),
+                "Warehouse stock query includes every category in the selected warehouse");
+        check(reopened.warehouseChests("仓库二").isEmpty(), "Other warehouses are not counted");
         check(reopened.removeChest("仓库一", "木板", chestB) && !reopened.removeChest("仓库一", "木板", chestB),
                 "Chest removal is idempotent");
         check(reopened.chests("仓库一", "木板").equals(List.of(boundC, new CatalogStore.BoundChest(shulker, "shulker_box"))),
                 "Removed chest disappears from disk");
+        check(!new CatalogStore(root).warehouseChests("仓库一").contains(boundB)
+                && reopened.warehouseChests("仓库一").containsAll(List.of(boundA, boundC)),
+                "Deleting one binding updates warehouse inventory scope without removing others");
         check(reopened.deleteRegion("仓库一") && !reopened.deleteRegion("仓库一"), "Deleting a region clears its categories");
         check(reopened.categories("仓库一").isEmpty() && reopened.chests("仓库一", "木板").isEmpty()
                 && reopened.categories("仓库二").size() == 1, "Other regions stay intact");

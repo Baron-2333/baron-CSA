@@ -2,335 +2,321 @@ package b23.csa.client;
 
 import b23.csa.storage.CatalogStore;
 import b23.csa.storage.WarehouseRegions;
-import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
-/** Main warehouse dashboard: new-warehouse entry, existing warehouses and their categories/items. */
+/** Root warehouse panel: the three pages share a sidebar and selected warehouse. */
 final class WarehouseScreen extends Screen {
-    private record Card(String name, List<String> items, int chests) {}
+    private enum Tab {
+        STOCK("dashboard.stock"), CATEGORIES("dashboard.categories"), SETTINGS("dashboard.settings");
+        final String key;
+        Tab(String key) { this.key = key; }
+    }
 
+    private static final int ROW = 22;
     private final WarehouseRegions store;
     private final CatalogStore catalog;
     private final BooleanSupplier valid;
-    private String selected;
     private List<WarehouseRegions.Entry> regions = List.of();
-    private Map<String, Integer> regionCategories = Map.of();
-    private List<Card> cards = List.of();
-    private Component status = Component.empty();
-    private int statusColor = RegionFlow.STATUS_COLOR;
-    private int leftPage, categoryPage;
-    private int left, top, inner, contentTop, bottom;
-    private int leftW, listTop, leftRows, leftPages;
-    private int rightX, rightW, gridTop, cardCols, cardRows, cardW, pageSize, pages;
-    private final int cardH = 46;
-    private Button leftPrev, leftNext, catPrev, catNext, deleteButton;
-    private boolean confirmDelete;
-    private int confirmDeleteTicks;
+    private List<CatalogStore.Category> categories = List.of();
+    private List<CatalogStore.BoundChest> bindings = List.of();
+    private List<Map.Entry<String, Long>> inventory = List.of();
+    private WarehouseStock stock;
+    private Tab tab;
+    private String selected;
+    private String draft = "", status = "";
+    private boolean dataLoaded, readFailed, stockFailed, stockRequested, stockDirty, naming;
+    private long generation, deleteDeadline;
+    private int page, pageSize, rowsY, x, y, w, h, sidebar, bodyX, bodyW, footer;
+    private Button deleteButton;
 
     WarehouseScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, String selected) {
+        this(store, catalog, valid, selected, Tab.STOCK);
+    }
+
+    private WarehouseScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, String selected, Tab tab) {
         super(Ui.tr("warehouse.title"));
         this.store = store;
         this.catalog = catalog;
         this.valid = valid;
         this.selected = selected;
+        this.tab = tab;
     }
 
-    @Override
-    protected void init() {
-        var frame = Layout.frame(width, height);
-        int pad = 12;
-        left = frame.left() + pad;
-        top = frame.top();
-        inner = Math.max(200, frame.width() - pad * 2);
-        contentTop = top + 44;
-        bottom = top + frame.height() - 10;
-
-        leftW = Math.max(150, Math.min(250, inner / 3));
-        listTop = contentTop + 64;
-        leftRows = Math.max(1, (bottom - 28 - listTop) / 34);
-        rightX = left + leftW + 12;
-        rightW = Math.max(120, inner - leftW - 12);
-        gridTop = top + 78;
-        cardCols = Layout.columns(rightW, 230);
-        cardW = Math.max(120, rightW / cardCols);
-        cardRows = Math.max(1, (bottom - 28 - gridTop) / cardH);
-        pageSize = cardCols * cardRows;
-
-        reload();
-        leftPages = regions.isEmpty() ? 1 : 1 + (regions.size() - 1) / leftRows;
-        leftPage = Math.min(leftPage, leftPages - 1);
-        pages = cards.isEmpty() ? 1 : 1 + (cards.size() - 1) / pageSize;
-        categoryPage = Math.min(categoryPage, pages - 1);
-
-        int topButtonY = top + 8;
-        button("warehouse.close", left + inner - 60, topButtonY, 60, this::onClose);
-        button("region.create", left + inner - 60 - 4 - 96, topButtonY, 96, this::newWarehouse);
-        button("audit.issues", left, contentTop + 20, leftW, () -> minecraft.gui.setScreen(
-                new AuditIssuesScreen(ChestAudit.issues(minecraft), valid,
-                        () -> minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, selected)))));
-        if (!regions.isEmpty()) {
-            button("home.manage", rightX + rightW - 96, top + 40, 96, this::manageCategories);
-            deleteButton = button("home.delete_region", rightX + rightW - 96 - 4 - 104, top + 40, 104, this::deleteWarehouse);
-            deleteButton.setMessage(Ui.tr(confirmDelete ? "home.delete_confirm" : "home.delete_region"));
-            int leftNav = Math.min(70, (leftW - 4) / 2);
-            leftPrev = button("region.previous", left, bottom - 20, leftNav, () -> { leftPage--; rebuildWidgets(); });
-            leftNext = button("region.next", left + leftNav + 4, bottom - 20, leftW - leftNav - 4, () -> { leftPage++; rebuildWidgets(); });
-            int catNav = Math.min(70, (rightW - 100) / 2);
-            catPrev = button("region.previous", rightX, bottom - 20, catNav, () -> { categoryPage--; rebuildWidgets(); });
-            catNext = button("region.next", rightX + catNav + 4, bottom - 20, catNav, () -> { categoryPage++; rebuildWidgets(); });
-        }
-        updateNavigation();
-    }
-
-    private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(Button.builder(Ui.tr(key), ignored -> {
-            if (valid.getAsBoolean()) click.run();
-            else minecraft.gui.setScreen(null);
-        }).bounds(x, y, Math.max(24, w), 20).build());
-    }
-
-    private void reload() {
+    @Override protected void init() {
         if (!valid.getAsBoolean()) return;
+        var frame = Layout.frame(width, height);
+        x = frame.left(); y = frame.top(); w = frame.width(); h = frame.height();
+        sidebar = Math.clamp(w / 4, 78, 118);
+        bodyX = x + sidebar + 12;
+        bodyW = w - sidebar - 24;
+        footer = y + h - 28;
+        rowsY = y + Layout.dashboardFirstRow(h, tab == Tab.CATEGORIES);
+        pageSize = Layout.rows(footer, rowsY, ROW);
+        deleteButton = null;
+        if (!dataLoaded && tab != Tab.SETTINGS) load();
+        for (Tab destination : Tab.values()) {
+            button(Ui.tr(destination.key), x + 6, y + 12 + 26 * destination.ordinal(), sidebar - 12,
+                    () -> switchTab(destination)).active = destination != tab;
+        }
+        button(Ui.tr("warehouse.close"), x + 6, footer, sidebar - 12, this::onClose);
+        if (tab == Tab.SETTINGS) {
+            button(Ui.tr("audit.issues"), bodyX, y + 42, Math.min(bodyW, 170), () -> minecraft.gui.setScreen(
+                    new AuditIssuesScreen(ChestAudit.issues(minecraft), valid, () -> reopen(Tab.SETTINGS))));
+            button(Ui.tr("audit.settings"), bodyX, y + 68, Math.min(bodyW, 170), () -> minecraft.gui.setScreen(
+                    new AuditNoticeScreen(AuditNoticeHud.settings(minecraft), valid, () -> reopen(Tab.SETTINGS))));
+            return;
+        }
+        if (readFailed) return;
+        if (selected == null) {
+            int size = Math.min(bodyW, 112);
+            button(Ui.tr("region.create"), bodyX + (bodyW - size) / 2, y + h / 2, size, this::newWarehouse);
+            return;
+        }
+        int controlsY = y + (Layout.compact(h) ? 28 : 34);
+        int categoryY = y + (Layout.compact(h) ? 50 : 59);
+        int small = 28, createW = Math.min(112, bodyW - small * 2 - 12);
+        button(Component.literal("‹"), bodyX, controlsY, small, () -> select(-1)).active = regions.size() > 1;
+        button(Component.literal("›"), bodyX + small + 4, controlsY, small, () -> select(1)).active = regions.size() > 1;
+        button(Ui.tr("region.create"), bodyX + bodyW - createW, controlsY, createW, this::newWarehouse);
+        if (tab == Tab.STOCK) {
+            if (!stockRequested && !bindings.isEmpty()) requestStock();
+        } else if (naming) {
+            addCategoryForm();
+            return;
+        } else {
+            int half = Math.min(112, (bodyW - 4) / 2);
+            button(Ui.tr("categories.create"), bodyX, categoryY, half, () -> {
+                naming = true; status = ""; cancelDelete(); rebuildWidgets();
+            });
+            deleteButton = button(Ui.tr(deleteDeadline == 0 ? "home.delete_region" : "home.delete_confirm"),
+                    bodyX + bodyW - half, categoryY, half, this::deleteWarehouse);
+        }
+        createRows();
+    }
+
+    private Button button(Component text, int bx, int by, int bw, Runnable action) {
+        return addRenderableWidget(Button.builder(text, source -> {
+            if (minecraft.gui.screen() != this || !children().contains(source)) return;
+            if (valid.getAsBoolean()) action.run();
+            else minecraft.gui.setScreen(null);
+        }).bounds(bx, by, bw, 20).build());
+    }
+
+    private void load() {
+        dataLoaded = true;
+        readFailed = false;
         try {
             regions = store.list();
-            var counts = new HashMap<String, Integer>();
-            for (var entry : regions) counts.put(entry.name(), catalog.categories(entry.name()).size());
-            regionCategories = Map.copyOf(counts);
-            if (selected == null || regions.stream().noneMatch(entry -> entry.name().equals(selected))) {
-                selected = regions.isEmpty() ? null : regions.get(0).name();
+            if (selected == null || regions.stream().noneMatch(region -> region.name().equals(selected))) {
+                selected = regions.isEmpty() ? null : regions.getFirst().name();
             }
-            var loaded = new ArrayList<Card>();
-            if (selected != null) {
-                for (var category : catalog.categories(selected)) {
-                    loaded.add(new Card(category.name(), catalog.items(selected, category.name()),
-                            catalog.chests(selected, category.name()).size()));
-                }
-            }
-            cards = List.copyOf(loaded);
-            status = Component.empty();
-            statusColor = RegionFlow.STATUS_COLOR;
+            categories = selected == null ? List.of() : catalog.categories(selected);
+            bindings = selected == null ? List.of() : catalog.warehouseChests(selected);
         } catch (IOException failure) {
-            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not load warehouse overview", failure);
-            regions = List.of();
-            cards = List.of();
-            status = Ui.tr("categories.read_error");
-            statusColor = RegionFlow.ERROR_COLOR;
+            log("Could not load warehouse dashboard", failure);
+            readFailed = true;
         }
     }
 
-    private void newWarehouse() {
-        if (!valid.getAsBoolean()) return;
-        RegionFlow.open(minecraft, this, true);
+    private void requestStock() {
+        stockRequested = true;
+        long request = ++generation;
+        WarehouseStockReader.request(minecraft, bindings, result -> {
+            if (request != generation || !valid.getAsBoolean()) return;
+            stock = result;
+            stockFailed = result == null;
+            inventory = result == null ? List.of() : result.totals().entrySet().stream().sorted(Map.Entry.comparingByKey()).toList();
+            stockDirty = true;
+        });
     }
 
-    private void manageCategories() {
-        if (!valid.getAsBoolean() || selected == null) return;
-        minecraft.gui.setScreen(new RegionCategoriesScreen(catalog, selected, valid,
-                () -> reopen(selected), Component.empty(), RegionFlow.STATUS_COLOR));
+    private void addCategoryForm() {
+        int inputY = y + (Layout.compact(h) ? 72 : 82);
+        var input = new EditBox(font, bodyX, inputY, bodyW, 20, Ui.tr("categories.name"));
+        input.setMaxLength(64);
+        input.setHint(Ui.tr("categories.name"));
+        input.setValue(draft);
+        addRenderableWidget(input);
+        int half = (bodyW - 4) / 2;
+        var save = button(Ui.tr("categories.create_confirm"), bodyX, inputY + 24, half, this::createCategory);
+        save.active = CatalogStore.validName(draft);
+        button(Ui.tr("region.cancel"), bodyX + half + 4, inputY + 24, half, () -> {
+            naming = false; draft = ""; status = ""; rebuildWidgets();
+        });
+        input.setResponder(value -> { draft = value; save.active = CatalogStore.validName(value); });
+        setInitialFocus(input);
     }
 
-    private void openCategory(Card card) {
-        if (!valid.getAsBoolean() || selected == null) return;
-        minecraft.gui.setScreen(new CategoryItemsScreen(catalog, selected, card.name(), valid,
-                () -> reopen(selected), Component.empty(), RegionFlow.STATUS_COLOR));
+    private void createCategory() {
+        if (!CatalogStore.validName(draft)) return;
+        try {
+            if (!catalog.createCategory(selected, draft.strip())) {
+                status = Ui.text("categories.duplicate");
+                return;
+            }
+            status = Ui.text("categories.created", draft.strip());
+            naming = false;
+            draft = "";
+            dataLoaded = false;
+            rebuildWidgets();
+        } catch (IOException failure) {
+            log("Could not create category", failure);
+            status = Ui.text("categories.write_error");
+        }
     }
 
-    private void reopen(String select) {
-        minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, select));
+    private int entries() { return tab == Tab.STOCK ? inventory.size() : categories.size(); }
+    private int pages() { return entries() == 0 || pageSize == 0 ? 1 : 1 + (entries() - 1) / pageSize; }
+
+    private void createRows() {
+        page = Math.clamp(page, 0, pages() - 1);
+        int nav = Math.min(72, (bodyW - 50) / 2);
+        button(Ui.tr("region.previous"), bodyX, footer, nav, () -> { page--; rebuildWidgets(); }).active = page > 0;
+        button(Ui.tr("region.next"), bodyX + bodyW - nav, footer, nav, () -> { page++; rebuildWidgets(); }).active = page + 1 < pages();
+        if (tab != Tab.CATEGORIES) return;
+        for (int i = 0, start = page * pageSize; i < pageSize && start + i < categories.size(); i++) {
+            var entry = categories.get(start + i);
+            String label = entry.name() + " · " + Ui.text("dashboard.rules", entry.itemCount());
+            button(Component.literal(font.plainSubstrByWidth(label, bodyW - 10)), bodyX, rowsY + i * ROW, bodyW,
+                    () -> minecraft.gui.setScreen(new CategoryItemsScreen(catalog, selected, entry.name(), valid,
+                            () -> reopen(Tab.CATEGORIES), Component.empty(), RegionFlow.STATUS_COLOR)));
+        }
+    }
+
+    private void resetSelection() {
+        page = 0; naming = false; draft = ""; status = ""; cancelDelete();
+    }
+
+    private void switchTab(Tab destination) {
+        tab = destination;
+        resetSelection();
+        if (destination == Tab.STOCK) invalidateStock();
+        rebuildWidgets();
+    }
+
+    private void select(int direction) {
+        int index = 0;
+        while (index < regions.size() && !regions.get(index).name().equals(selected)) index++;
+        selected = regions.get(Math.floorMod(index + direction, regions.size())).name();
+        resetSelection();
+        invalidateStock();
+        dataLoaded = false;
+        rebuildWidgets();
+    }
+
+    private void invalidateStock() {
+        generation++;
+        stock = null; stockFailed = false; stockRequested = false; stockDirty = false; inventory = List.of();
+    }
+
+    private void newWarehouse() { RegionFlow.open(minecraft, this, true); }
+
+    private void reopen(Tab destination) { minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, selected, destination)); }
+
+    private void cancelDelete() {
+        deleteDeadline = 0;
+        if (deleteButton != null) deleteButton.setMessage(Ui.tr("home.delete_region"));
     }
 
     private void deleteWarehouse() {
-        if (!valid.getAsBoolean() || selected == null) return;
-        if (!confirmDelete) {
-            confirmDelete = true;
-            confirmDeleteTicks = 100;
-            if (deleteButton != null) deleteButton.setMessage(Ui.tr("home.delete_confirm"));
-            status = Ui.tr("home.delete_warning");
-            statusColor = RegionFlow.ERROR_COLOR;
+        if (deleteButton == null || selected == null || tab != Tab.CATEGORIES || naming) return;
+        if (deleteDeadline == 0 || System.nanoTime() >= deleteDeadline) {
+            deleteDeadline = System.nanoTime() + 10_000_000_000L;
+            deleteButton.setMessage(Ui.tr("home.delete_confirm"));
             return;
         }
-        String deleted = selected;
+        cancelDelete();
+        String name = selected;
         try {
-            store.delete(deleted);
-            catalog.deleteRegion(deleted);
+            store.delete(name);
+            catalog.deleteRegion(name);
+            resetSelection();
+            status = Ui.text("home.deleted", name);
         } catch (IOException failure) {
-            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not delete warehouse", failure);
-            confirmDelete = false;
-            if (deleteButton != null) deleteButton.setMessage(Ui.tr("home.delete_region"));
-            status = Ui.tr("categories.write_error");
-            statusColor = RegionFlow.ERROR_COLOR;
-            return;
+            log("Could not delete warehouse", failure);
+            status = Ui.text("categories.write_error");
         }
-        confirmDelete = false;
-        selected = null;
-        categoryPage = 0;
-        leftPage = 0;
+        dataLoaded = false;
+        invalidateStock();
         rebuildWidgets();
-        status = Ui.tr("home.deleted", deleted);
-        statusColor = RegionFlow.SUCCESS_COLOR;
     }
 
-    private void updateNavigation() {
-        if (leftPrev == null) return;
-        leftPrev.active = leftPage > 0;
-        leftNext.active = leftPage + 1 < leftPages;
-        catPrev.active = categoryPage > 0;
-        catNext.active = categoryPage + 1 < pages;
+    private static void log(String message, IOException failure) {
+        System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, message, failure);
     }
 
-    @Override
-    public void tick() {
+    @Override public boolean isPauseScreen() { return false; }
+    @Override public void tick() {
         if (!valid.getAsBoolean()) {
             minecraft.gui.setScreen(null);
             return;
         }
-        if (confirmDelete && --confirmDeleteTicks <= 0) {
-            confirmDelete = false;
-            if (deleteButton != null) deleteButton.setMessage(Ui.tr("home.delete_region"));
+        if (stockDirty && tab == Tab.STOCK) {
+            stockDirty = false;
+            rebuildWidgets();
         }
+        if (deleteDeadline != 0 && System.nanoTime() >= deleteDeadline) cancelDelete();
     }
     @Override public void onClose() { minecraft.gui.setScreen(null); }
 
-    @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) return true;
-        if (event.button() != InputConstants.MOUSE_BUTTON_LEFT || regions.isEmpty()) return false;
-        int leftFirst = leftPage * leftRows;
-        for (int i = 0; i < leftRows && leftFirst + i < regions.size(); i++) {
-            int y = listTop + i * 34;
-            if (event.x() >= left && event.x() < left + leftW && event.y() >= y && event.y() < y + 32) {
-                selectRegion(regions.get(leftFirst + i).name());
-                return true;
+    @Override public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+        g.fill(x, y, x + w, y + h, 0xEE18212B);
+        g.fill(x, y, x + sidebar, y + h, 0xFF222F3D);
+        g.fill(x, y, x + w, y + 2, 0xFF62BF94);
+        line(g, Ui.text(tab.key), bodyX, y + 10, bodyW, 0xFFFFFFFF);
+        if (tab != Tab.SETTINGS) {
+            if (readFailed) line(g, Ui.text("categories.read_error"), bodyX, y + 30, bodyW, RegionFlow.ERROR_COLOR);
+            else if (selected == null) {
+                g.centeredText(font, Ui.tr("home.empty_title"), bodyX + bodyW / 2, y + h / 2 - 16, 0xFFFFFFFF);
+                line(g, status, bodyX, y + h / 2 + 28, bodyW, RegionFlow.STATUS_COLOR);
+            } else {
+                line(g, selected, bodyX, y + (Layout.compact(h) ? 18 : 23), bodyW, 0xFFB9C9D8);
+                if (tab == Tab.STOCK) drawStock(g, mouseX, mouseY);
+                else {
+                    String info = deleteDeadline != 0 ? Ui.text("home.delete_warning") : status;
+                    if (info.isEmpty() && !naming && categories.isEmpty()) info = Ui.text("dashboard.no_categories");
+                    int at = y + (Layout.compact(h) ? (naming ? 61 : 71) : (naming ? 63 : 86));
+                    line(g, info, bodyX, at, bodyW, deleteDeadline != 0 ? RegionFlow.ERROR_COLOR : RegionFlow.STATUS_COLOR);
+                }
+                if (!naming && pages() > 1) g.centeredText(font, Ui.text("warehouse.page", page + 1, pages()), bodyX + bodyW / 2, footer + 6, 0xFFB9C9D8);
             }
         }
-        int first = categoryPage * pageSize;
-        for (int i = 0; i < pageSize && first + i < cards.size(); i++) {
-            int x = rightX + (i % cardCols) * cardW;
-            int y = gridTop + (i / cardCols) * cardH;
-            if (event.x() >= x && event.x() < x + cardW && event.y() >= y && event.y() < y + cardH - 2) {
-                openCategory(cards.get(first + i));
-                return true;
-            }
-        }
-        return false;
+        super.extractRenderState(g, mouseX, mouseY, partialTick);
     }
 
-    private void selectRegion(String name) {
-        if (!valid.getAsBoolean()) return;
-        selected = name;
-        categoryPage = 0;
-        confirmDelete = false;
-        confirmDeleteTicks = 0;
-        rebuildWidgets();
-    }
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 12, top, left + inner + 12, bottom + 10, 0xEE18212B);
-        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
-        graphics.fill(left - 12, top + 36, left + inner + 12, top + 37, 0xFF2E3A47);
-        graphics.text(font, title, left, top + 14, 0xFFFFFFFF);
-
-        if (regions.isEmpty()) {
-            int center = width / 2;
-            graphics.centeredText(font, Ui.tr("home.empty_title"), center, contentTop + 60, 0xFFFFFFFF);
-            graphics.centeredText(font, Ui.tr("home.empty_line"), center, contentTop + 78, 0xFFB9C9D8);
-            super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-            return;
+    private void drawStock(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        String summary = bindings.isEmpty() ? Ui.text("dashboard.no_boxes") : stockFailed ? Ui.text("dashboard.read_error")
+                : stock == null ? Ui.text("dashboard.reading") : Ui.text("dashboard.coverage", stock.loaded(), stock.unavailable());
+        line(g, summary, bodyX, y + (Layout.compact(h) ? 55 : 64), bodyW, RegionFlow.STATUS_COLOR);
+        if (stock != null && stock.loaded() > 0 && inventory.isEmpty()) {
+            line(g, Ui.text("dashboard.empty_boxes"), bodyX, rowsY + 6, bodyW, RegionFlow.STATUS_COLOR);
         }
-
-        graphics.text(font, Ui.text("home.warehouses"), left, contentTop + 46, 0xFF8FA6BA);
-        int leftFirst = leftPage * leftRows;
-        for (int i = 0; i < leftRows && leftFirst + i < regions.size(); i++) {
-            var entry = regions.get(leftFirst + i);
-            int y = listTop + i * 34;
-            boolean chosen = entry.name().equals(selected);
-            int background = chosen ? 0xFF2E5B45 : (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D;
-            graphics.fill(left, y, left + leftW, y + 32, background);
-            if (chosen) graphics.fill(left, y, left + 3, y + 32, 0xFF62BF94);
-            graphics.text(font, font.plainSubstrByWidth(entry.name(), leftW - 14), left + 8, y + 5, 0xFFFFFFFF);
-            String meta = Ui.text("home.region_meta", shortDimension(entry.region().dimension()),
-                    regionCategories.getOrDefault(entry.name(), 0));
-            graphics.text(font, font.plainSubstrByWidth(meta, leftW - 14), left + 8, y + 17, 0xFFB9C9D8);
-        }
-        if (leftPages > 1) {
-            graphics.centeredText(font, Ui.text("warehouse.page", leftPage + 1, leftPages),
-                    left + leftW / 2, bottom - 14, 0xFF8FA6BA);
-        }
-
-        boolean hasRegion = selected != null;
-        if (hasRegion) {
-            graphics.text(font, font.plainSubstrByWidth(selected, rightW), rightX, top + 44, 0xFFFFFFFF);
-            var region = regions.stream().filter(entry -> entry.name().equals(selected)).findFirst().orElse(null);
-            if (region != null) {
-                graphics.text(font, font.plainSubstrByWidth(regionMeta(region), Math.max(20, rightW - 216)), rightX, top + 58, 0xFFB9C9D8);
+        for (int i = 0, first = page * pageSize; i < pageSize && first + i < inventory.size(); i++) {
+            var item = inventory.get(first + i);
+            String label = ItemCatalog.displayName(item.getKey());
+            String amount = "×" + item.getValue();
+            int rowY = rowsY + ROW * i;
+            g.fill(bodyX, rowY, bodyX + bodyW, rowY + ROW - 2, (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D);
+            var icon = ItemCatalog.stack(item.getKey());
+            if (icon != null && !icon.isEmpty()) g.item(icon, bodyX + 4, rowY + 3);
+            int countW = font.width(amount);
+            line(g, label, bodyX + 24, rowY + 7, bodyW - countW - 34, 0xFFE5ECF2);
+            g.text(font, amount, bodyX + bodyW - countW - 5, rowY + 7, 0xFFA5E5BE);
+            if (mouseX >= bodyX && mouseX < bodyX + bodyW && mouseY >= rowY && mouseY < rowY + ROW - 2) {
+                g.setTooltipForNextFrame(Component.literal(label + " " + amount + " · " + item.getKey()), mouseX, mouseY);
             }
-        }
-        if (!status.getString().isEmpty()) {
-            graphics.text(font, font.plainSubstrByWidth(status.getString(), rightW), rightX, top + 64, statusColor);
-        }
-        if (cards.isEmpty()) {
-            graphics.centeredText(font, Ui.tr("home.no_categories"), rightX + rightW / 2, gridTop + 20, 0xFF7F93A6);
-        }
-        int first = categoryPage * pageSize;
-        for (int i = 0; i < pageSize && first + i < cards.size(); i++) {
-            renderCard(graphics, cards.get(first + i), rightX + (i % cardCols) * cardW,
-                    gridTop + (i / cardCols) * cardH, mouseX, mouseY);
-        }
-        if (pages > 1) {
-            graphics.centeredText(font, Ui.text("warehouse.page", categoryPage + 1, pages),
-                    rightX + rightW / 2, bottom - 14, 0xFF8FA6BA);
-        }
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-    }
-
-    private void renderCard(GuiGraphicsExtractor graphics, Card card, int x, int y, int mouseX, int mouseY) {
-        graphics.fill(x + 2, y + 2, x + cardW - 2, y + cardH - 2, 0xFF212E3D);
-        graphics.fill(x + 2, y + 2, x + cardW - 2, y + 3, 0xFF33475C);
-        String counts = Ui.text("home.card_counts", card.items().size(), card.chests());
-        int countsWidth = font.width(counts);
-        graphics.text(font, font.plainSubstrByWidth(card.name(), cardW - countsWidth - 22), x + 8, y + 8, 0xFFFFFFFF);
-        graphics.text(font, counts, x + cardW - 8 - countsWidth, y + 8, 0xFF8FA6BA);
-        int capacity = Math.max(1, (cardW - 16) / 18);
-        if (card.items().isEmpty()) {
-            graphics.text(font, Ui.text("home.no_items"), x + 8, y + 24, 0xFF7F93A6);
-        } else {
-            for (int i = 0; i < capacity && i < card.items().size(); i++) {
-                var stack = ItemCatalog.stack(card.items().get(i));
-                if (stack != null && !stack.isEmpty()) graphics.item(stack, x + 8 + i * 18, y + 22);
-            }
-        }
-        if (mouseX >= x && mouseX < x + cardW && mouseY >= y && mouseY < y + cardH - 2) {
-            var names = new StringBuilder();
-            for (int i = 0; i < card.items().size() && i < 12; i++) {
-                if (i > 0) names.append(", ");
-                names.append(ItemCatalog.displayName(card.items().get(i)));
-            }
-            if (card.items().size() > 12) names.append(" …");
-            String tip = card.name() + " · " + Ui.text("home.card_counts", card.items().size(), card.chests());
-            if (!card.items().isEmpty()) tip += "\n" + names;
-            graphics.setTooltipForNextFrame(Component.literal(tip), mouseX, mouseY);
         }
     }
 
-    private static String shortDimension(String dimension) {
-        int colon = dimension.indexOf(':');
-        return colon >= 0 && colon + 1 < dimension.length() ? dimension.substring(colon + 1) : dimension;
-    }
-
-    private static String regionMeta(WarehouseRegions.Entry entry) {
-        var r = entry.region();
-        return shortDimension(r.dimension()) + "  (" + r.minX() + ", " + r.minY() + ", " + r.minZ() + ") — ("
-                + r.maxX() + ", " + r.maxY() + ", " + r.maxZ() + ")";
+    private void line(GuiGraphicsExtractor g, String value, int bx, int by, int width, int color) {
+        if (width > 0 && !value.isEmpty()) g.text(font, font.plainSubstrByWidth(value, width), bx, by, color);
     }
 }

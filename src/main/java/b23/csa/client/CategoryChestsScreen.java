@@ -11,7 +11,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 final class CategoryChestsScreen extends Screen {
-    private static final int ROW_HEIGHT = 22;
+    private static final int ROW_HEIGHT = 24;
     private final CatalogStore catalog;
     private final String region;
     private final String category;
@@ -22,6 +22,10 @@ final class CategoryChestsScreen extends Screen {
     private int statusColor;
     private int page, rows, left, top, inner, footer;
     private Button previous, next;
+    private WarehouseStock stock;
+    private boolean stockFailed;
+    private boolean requested;
+    private long generation;
 
     CategoryChestsScreen(CatalogStore catalog, String region, String category, BooleanSupplier valid, Runnable back,
                          Component status, int statusColor) {
@@ -45,24 +49,35 @@ final class CategoryChestsScreen extends Screen {
         footer = frame.top() + frame.height() - 26;
         rows = Math.max(1, (footer - (top + 72) - 2) / ROW_HEIGHT);
         page = Math.min(page, pages() - 1);
+        if (!requested && !chests.isEmpty()) requestStock();
         int nav = Math.min(70, (inner - 84) / 2);
-        previous = button("region.previous", left, footer, nav, () -> { page--; updateNavigation(); });
-        next = button("region.next", left + nav + 4, footer, nav, () -> { page++; updateNavigation(); });
+        previous = button("region.previous", left, footer, nav, () -> { page--; rebuildWidgets(); });
+        next = button("region.next", left + nav + 4, footer, nav, () -> { page++; rebuildWidgets(); });
         updateNavigation();
         int firstRow = page * rows;
         for (int i = 0; i < rows && firstRow + i < chests.size(); i++) {
             var chest = chests.get(firstRow + i);
-            addRenderableWidget(Button.builder(Ui.tr("chests.remove"), ignored -> remove(chest.key()))
-                    .bounds(left + inner - 64, top + 72 + i * ROW_HEIGHT + 1, 56, 20).build());
+            button("chests.remove", left + inner - 70, top + 72 + i * ROW_HEIGHT + 1, 64, () -> remove(chest.key()));
         }
         button("region.back", left + inner - 76, footer, 76, this::onClose);
     }
 
     private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(Button.builder(Ui.tr(key), ignored -> {
+        return addRenderableWidget(Button.builder(Ui.tr(key), source -> {
+            if (minecraft.gui.screen() != this || !children().contains(source)) return;
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
         }).bounds(x, y, w, 20).build());
+    }
+
+    private void requestStock() {
+        requested = true;
+        long request = ++generation;
+        WarehouseStockReader.request(minecraft, chests, value -> {
+            if (!valid.getAsBoolean() || request != generation) return;
+            stock = value;
+            stockFailed = value == null;
+        });
     }
 
     private void reload() {
@@ -89,6 +104,10 @@ final class CategoryChestsScreen extends Screen {
             statusColor = RegionFlow.ERROR_COLOR;
             return;
         }
+        generation++;
+        requested = false;
+        stock = null;
+        stockFailed = false;
         status = Ui.tr("chests.removed");
         statusColor = RegionFlow.SUCCESS_COLOR;
         reload();
@@ -98,6 +117,7 @@ final class CategoryChestsScreen extends Screen {
     private int pages() { return chests.isEmpty() ? 1 : 1 + (chests.size() - 1) / rows; }
     private void updateNavigation() { previous.active = page > 0; next.active = page + 1 < pages(); }
 
+    @Override public boolean isPauseScreen() { return false; }
     @Override public void tick() { if (!valid.getAsBoolean()) minecraft.gui.setScreen(null); }
     @Override public void onClose() { if (valid.getAsBoolean()) back.run(); else minecraft.gui.setScreen(null); }
 
@@ -107,6 +127,7 @@ final class CategoryChestsScreen extends Screen {
         graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
         graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
         line(graphics, Ui.text("categories.region", region) + " · " + category, top + 24, 0xFFB9C9D8);
+        line(graphics, Ui.text("chests.unbind_hint"), top + 42, 0xFFB9C9D8);
         String summary = status.getString();
         line(graphics, summary.isEmpty()
                 ? (chests.isEmpty() ? Ui.text("chests.empty") : Ui.text("chests.count", chests.size()))
@@ -114,11 +135,16 @@ final class CategoryChestsScreen extends Screen {
         int first = page * rows;
         for (int i = 0; i < rows && first + i < chests.size(); i++) {
             int y = top + 72 + i * ROW_HEIGHT;
-            String text = position(chests.get(first + i));
+            var chest = chests.get(first + i);
+            String position = position(chest);
+            Integer amount = stock == null ? null : stock.counts().get(chest.key());
+            String count = amount == null ? Ui.text(stock == null && !stockFailed ? "dashboard.reading" : "dashboard.unknown")
+                    : Ui.text("dashboard.box_total", amount);
             graphics.fill(left, y, left + inner, y + ROW_HEIGHT - 2, (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D);
-            graphics.text(font, font.plainSubstrByWidth(text, inner - 76), left + 5, y + 6, 0xFFE5ECF2);
-            if (mouseX >= left && mouseX < left + inner - 68 && mouseY >= y && mouseY < y + ROW_HEIGHT - 2) {
-                graphics.setTooltipForNextFrame(Component.literal(text), mouseX, mouseY);
+            graphics.text(font, font.plainSubstrByWidth(position, inner - 79), left + 5, y + 2, 0xFFE5ECF2);
+            graphics.text(font, font.plainSubstrByWidth(count, inner - 79), left + 5, y + 12, 0xFFA5E5BE);
+            if (mouseX >= left && mouseX < left + inner - 73 && mouseY >= y && mouseY < y + ROW_HEIGHT - 2) {
+                graphics.setTooltipForNextFrame(Component.literal(position + " · " + count), mouseX, mouseY);
             }
         }
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
@@ -126,8 +152,7 @@ final class CategoryChestsScreen extends Screen {
 
     private static String position(CatalogStore.BoundChest chest) {
         var key = chest.key();
-        return ChestFlow.kindLabel(chest.kind()) + "  " + key.dimension() + "  ("
-                + key.x() + ", " + key.y() + ", " + key.z() + ")";
+        return AuditIssues.position(key) + " · " + ChestFlow.kindLabel(chest.kind()) + " · " + key.dimension();
     }
 
     private void line(GuiGraphicsExtractor graphics, String value, int y, int color) {

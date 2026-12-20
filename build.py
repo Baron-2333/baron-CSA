@@ -74,7 +74,8 @@ def main():
                                 ("client.L10nTest", "l10n"), ("storage.CatalogStoreTest", "catalog"),
                                 ("client.ItemIndexTest", "itemindex"),
                                 ("client.AuditNoticeSettingsTest", "audit"),
-                                ("client.AuditIssuesTest", "audit-issues")):
+                                ("client.AuditIssuesTest", "audit-issues"),
+                                ("client.WarehouseStockTest", "warehouse-stock")):
             run("java", jvm_tmp, "-cp", test_cp, "b23.csa." + test, work / directory)
 
         target = run("javap", "-s", "-classpath", game, "net.minecraft.client.KeyboardHandler",

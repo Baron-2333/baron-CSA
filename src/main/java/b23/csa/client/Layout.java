@@ -12,6 +12,21 @@ final class Layout {
                 Math.max(100, screenHeight - margin * 2));
     }
 
+    static int rows(int footer, int firstRow, int rowHeight) {
+        return Math.max(0, (footer - firstRow - 2) / rowHeight);
+    }
+
+    static boolean compact(int frameHeight) { return frameHeight < 160; }
+
+    static int dashboardFirstRow(int frameHeight, boolean categories) {
+        return compact(frameHeight) ? (categories ? 82 : 69) : (categories ? 103 : 82);
+    }
+
+    static int categoryGridTop(int frameHeight, int innerWidth) {
+        if (!compact(frameHeight)) return 100;
+        return innerWidth >= 240 ? 68 : 78;
+    }
+
     static int columns(int innerWidth, int cellWidth) {
         return Math.max(1, innerWidth / Math.max(1, cellWidth));
     }

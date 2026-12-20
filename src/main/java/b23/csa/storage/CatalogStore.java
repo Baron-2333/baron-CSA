@@ -93,6 +93,13 @@ public final class CatalogStore {
         return readChests().getOrDefault(key(region, category), List.of());
     }
 
+    /** All recorded bindings in a warehouse, read from a single file snapshot. */
+    public List<BoundChest> warehouseChests(String region) throws IOException {
+        String name = checkedName(region, "Region");
+        return readChests().entrySet().stream().filter(entry -> entry.getKey().region().equals(name))
+                .flatMap(entry -> entry.getValue().stream()).distinct().toList();
+    }
+
     /**
      * Binds chests to the category. Chests already bound to another category of the same region are moved here.
      * Returns how many chests were newly added to this category.

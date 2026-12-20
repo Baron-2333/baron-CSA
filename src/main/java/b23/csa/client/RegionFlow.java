@@ -107,12 +107,12 @@ public final class RegionFlow {
         int color;
         try {
             if (session.store().create(name, session.draft().completed())) {
-                status = Ui.tr("region.saved", name);
-                color = SUCCESS_COLOR;
-            } else {
-                status = Ui.tr("region.duplicate");
-                color = ERROR_COLOR;
+                client.gui.setScreen(new WarehouseScreen(session.store(), session.catalog(), () -> session.valid(client), name));
+                client.gui.hud.setOverlayMessage(Ui.tr("region.saved", name), false);
+                return;
             }
+            status = Ui.tr("region.duplicate");
+            color = ERROR_COLOR;
         } catch (IOException failure) {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not save warehouse region", failure);
             status = Ui.tr("region.write_error");
