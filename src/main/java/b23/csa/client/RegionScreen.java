@@ -30,7 +30,7 @@ final class RegionScreen extends Screen {
     private Button previous, next, nextStep;
 
     RegionScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, Consumer<String> start,
-                 Runnable back, Component status, int statusColor) {
+                 Runnable back, Component status, int statusColor, boolean startNaming) {
         super(Ui.tr("region.title"));
         this.store = store;
         this.catalog = catalog;
@@ -39,6 +39,7 @@ final class RegionScreen extends Screen {
         this.back = back;
         this.status = status;
         this.statusColor = statusColor;
+        this.naming = startNaming;
         reload();
     }
 
@@ -143,7 +144,7 @@ final class RegionScreen extends Screen {
         if (!valid.getAsBoolean()) return;
         minecraft.gui.setScreen(new RegionCategoriesScreen(catalog, entry.name(), valid,
                 () -> minecraft.gui.setScreen(new RegionScreen(store, catalog, valid, start, back,
-                        Component.empty(), RegionFlow.STATUS_COLOR)),
+                        Component.empty(), RegionFlow.STATUS_COLOR, false)),
                 Component.empty(), RegionFlow.STATUS_COLOR));
     }
 

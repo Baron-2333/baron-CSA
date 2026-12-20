@@ -1,6 +1,8 @@
 package b23.csa.client;
 
+import b23.csa.storage.CatalogStore;
 import b23.csa.storage.ChestKey;
+import b23.csa.storage.WarehouseRegions;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -19,13 +21,10 @@ public final class GameBindings {
         ClientLevel level = client.level;
         if (server == null || server.isPublished() || level == null || client.player == null
                 || client.gui.screen() != null || client.gui.overlay() != null) return false;
-        HitResult hit = client.hitResult;
-        BindingPanel.Target target = targetedChest(level, hit);
-        BindingPanel panel = new BindingPanel(server.getWorldPath(LevelResource.ROOT), target);
-        client.gui.setScreen(new WarehouseScreen(panel,
+        var root = server.getWorldPath(LevelResource.ROOT);
+        client.gui.setScreen(new WarehouseScreen(new WarehouseRegions(root), new CatalogStore(root),
                 () -> client.getSingleplayerServer() == server && !server.isPublished()
-                        && client.level == level && client.player != null,
-                () -> target != null && target.equals(targetedChest(level, hit))));
+                        && client.level == level && client.player != null, null));
         return true;
     }
 

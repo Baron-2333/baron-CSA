@@ -83,7 +83,15 @@ final class L10n {
             Map.entry("chest.write_error", "Could not save the chest. See latest.log."),
             Map.entry("chest.added", "Chest added: %s (%s total) · Esc finishes"),
             Map.entry("chest.added_done", "Added %s chests"),
-            Map.entry("chest.none", "No chests added."));
+            Map.entry("chest.none", "No chests added."),
+            Map.entry("home.warehouses", "Warehouses"),
+            Map.entry("home.manage", "Manage categories"),
+            Map.entry("home.region_meta", "%s · %s categories"),
+            Map.entry("home.card_counts", "%s items · %s chests"),
+            Map.entry("home.no_items", "No items"),
+            Map.entry("home.no_categories", "This warehouse has no categories yet. Click Manage categories."),
+            Map.entry("home.empty_title", "No warehouse regions yet"),
+            Map.entry("home.empty_line", "Click New warehouse, name it, then pick two corners with left or right click."));
 
     private static final Map<String, String> ZH = Map.ofEntries(
             Map.entry("warehouse.title", "B23-CSA 仓库"),
@@ -162,7 +170,15 @@ final class L10n {
             Map.entry("chest.write_error", "保存箱子失败，请查看 latest.log。"),
             Map.entry("chest.added", "已添加箱子：%s（共 %s 个） · Esc 完成"),
             Map.entry("chest.added_done", "已添加 %s 个箱子"),
-            Map.entry("chest.none", "未添加箱子。"));
+            Map.entry("chest.none", "未添加箱子。"),
+            Map.entry("home.warehouses", "仓库列表"),
+            Map.entry("home.manage", "管理分类"),
+            Map.entry("home.region_meta", "%s · %s 个分类"),
+            Map.entry("home.card_counts", "%s 件物品 · %s 个箱子"),
+            Map.entry("home.no_items", "暂无物品"),
+            Map.entry("home.no_categories", "这个仓库还没有分类，点「管理分类」创建。"),
+            Map.entry("home.empty_title", "还没有仓库区域"),
+            Map.entry("home.empty_line", "点右上角「新建仓库」，输入名称后在游戏里用左键或右键点选两个角点。"));
 
     private L10n() {}
 

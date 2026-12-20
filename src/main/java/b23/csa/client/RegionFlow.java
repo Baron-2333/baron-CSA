@@ -6,6 +6,7 @@ import b23.csa.storage.WarehouseRegions;
 import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.server.IntegratedServer;
@@ -35,7 +36,7 @@ public final class RegionFlow {
     private static int refresh;
     private RegionFlow() {}
 
-    static void open(Minecraft client, WarehouseScreen parent) {
+    static void open(Minecraft client, Screen parent, boolean startNaming) {
         var server = client.getSingleplayerServer();
         var level = client.level;
         if (server == null || server.isPublished() || level == null || client.player == null) return;
@@ -43,7 +44,7 @@ public final class RegionFlow {
                 new CatalogStore(server.getWorldPath(LevelResource.ROOT)), null, "");
         client.gui.setScreen(new RegionScreen(session.store(), session.catalog(), () -> session.valid(client),
                 name -> begin(client, fresh(session, name)), () -> client.gui.setScreen(parent),
-                Component.empty(), STATUS_COLOR));
+                Component.empty(), STATUS_COLOR, startNaming));
     }
 
     private static void begin(Minecraft client, Session session) {
@@ -118,7 +119,7 @@ public final class RegionFlow {
             color = ERROR_COLOR;
         }
         client.gui.setScreen(new RegionScreen(session.store(), session.catalog(), () -> session.valid(client),
-                next -> begin(client, fresh(session, next)), () -> client.gui.setScreen(null), status, color));
+                next -> begin(client, fresh(session, next)), () -> client.gui.setScreen(null), status, color, false));
     }
 
     public static void clearIfInterrupted(Minecraft client) {
