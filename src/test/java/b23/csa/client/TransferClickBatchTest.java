@@ -1,0 +1,38 @@
+package b23.csa.client;
+
+import java.util.List;
+import static b23.csa.client.TransferPlanner.*;
+
+public final class TransferClickBatchTest {
+    public static void main(String[] args) {
+        var before = new View(List.of(new Stack("oak", 4), Stack.EMPTY), Stack.EMPTY, 1);
+        var halfway = new View(List.of(Stack.EMPTY, Stack.EMPTY), new Stack("oak", 4), 1);
+        var after = new View(List.of(Stack.EMPTY, new Stack("oak", 4)), Stack.EMPTY, 1);
+        var pick = new Click(0, 0, Action.PICKUP);
+        var place = new Click(1, 0, Action.PICKUP);
+        var batch = new TransferClickBatch();
+        batch.sent(pick, before, halfway);
+        batch.sent(place, halfway, after);
+        check(batch.pending(), "Prediction alone leaves clicks pending");
+        batch.confirm(pick, before, halfway);
+        check(batch.pending() && !batch.failed(), "First receipt cannot confirm the whole burst");
+        batch.confirm(place, halfway, after);
+        check(!batch.pending() && !batch.failed(), "Matching snapshots confirm the burst");
+        check(batch.matchesConfirmed(after) && !batch.matchesConfirmed(halfway),
+                "Cannot book a live view that changed after the last confirmation");
+        var stale = new TransferClickBatch();
+        stale.sent(place, halfway, after);
+        stale.confirm(place, halfway, halfway);
+        check(stale.failed(), "Server no-op must not confirm a predicted delivery");
+        var changed = new TransferClickBatch();
+        changed.sent(place, halfway, after);
+        changed.confirm(place, before, after);
+        check(changed.failed(), "Matching final state cannot hide a changed initial snapshot");
+        var missing = new TransferClickBatch();
+        missing.sent(place, halfway, after);
+        missing.confirm(pick, halfway, after);
+        check(missing.failed(), "Out-of-order receipt cannot confirm another click");
+        System.out.println("PASS: click bursts require ordered authoritative slot and cursor snapshots");
+    }
+    private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
+}

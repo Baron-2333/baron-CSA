@@ -146,8 +146,11 @@ final class TransferPlanner {
             var stack = slots.get(i);
             if (!item.equals(stack.id())) continue;
             int size = stack.count();
-            if (size <= remaining) {
-                if (whole < 0 || slots.get(whole).count() < size) whole = i;
+            int shifted = Math.min(size, free);
+            if (shifted <= remaining) {
+                int best = whole < 0 ? 0 : slots.get(whole).count();
+                int bestShifted = Math.min(best, free);
+                if (shifted > bestShifted || (shifted == bestShifted && size == shifted && best > bestShifted)) whole = i;
             } else {
                 int half = (size + 1) / 2;
                 int cost = Math.min(size - remaining, remaining);

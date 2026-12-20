@@ -143,6 +143,33 @@ public final class TransferPlannerTest {
             }
         }
 
+        var limited = new Bench(27);
+        limited.container(0, stack(LOG, 64));
+        limited.inventory(0, stack(LOG, 47));
+        for (int i = 1; i < 36; i++) limited.inventory(i, stack(STONE, 64));
+        limited.move(Mode.TAKE, LOG, 17);
+        checkCounts(limited, LOG, 64, 47);
+        check(limited.clicks == 1, "A stack can shift-click exactly into 17 units of remaining room; clicks=" + limited.clicks);
+
+        var freesSlot = new Bench(27);
+        freesSlot.container(0, stack(LOG, 63));
+        for (int i = 1; i < 27; i++) freesSlot.container(i, stack(STONE, 64));
+        freesSlot.inventory(0, stack(LOG, 64));
+        freesSlot.inventory(1, stack(LOG, 1));
+        for (int i = 2; i < 36; i++) freesSlot.inventory(i, stack(STONE, 64));
+        freesSlot.move(Mode.PUT, LOG, 1);
+        check(freesSlot.count(27, LOG) == 64 && freesSlot.slots.get(28).empty(),
+                "A tied Shift-click must empty the smaller stack to free a slot for the next trip");
+
+        var cancelSplit = new Bench(27);
+        cancelSplit.container(0, stack(LOG, 64));
+        var pick = TransferPlanner.nextTake(cancelSplit.view().orElseThrow(), LOG, 17, MAX, -1).click();
+        cancelSplit.apply(pick);
+        var putBack = TransferPlanner.nextTake(cancelSplit.view().orElseThrow(), LOG, 0, MAX, pick.slot());
+        cancelSplit.apply(putBack.click());
+        check(cancelSplit.cursor.empty() && cancelSplit.countContainer(LOG) == 64 && cancelSplit.countInventory(LOG) == 0,
+                "Cancelling a split can return the cursor without taking another item");
+
         // --- capacity helpers ---
         var inv = List.of(stack(LOG, 50), stack(STONE, 64), stack(null, 0), stack(LOG, 30));
         check(TransferPlanner.room(inv, 0, 4, LOG, MAX) == 14 + 64 + 34, "Room counts partial stacks and empty slots");
@@ -326,8 +353,7 @@ public final class TransferPlannerTest {
                 slots.set(i, new TransferPlanner.Stack(id, moved));
                 left -= moved;
             }
-            if (left > 0) throw new AssertionError("Simulated shift-click did not fit");
-            slots.set(slot, TransferPlanner.Stack.EMPTY);
+            slots.set(slot, left == 0 ? TransferPlanner.Stack.EMPTY : stack(id, left));
         }
     }
 }

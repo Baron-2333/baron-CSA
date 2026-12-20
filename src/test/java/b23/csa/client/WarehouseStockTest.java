@@ -19,6 +19,24 @@ public final class WarehouseStockTest {
         check(result.transferable().equals(Map.of("minecraft:dirt", 64L)), "Transferable stock is separate and aliases do not duplicate it");
         check(result.counts().get(b) == 134 && result.counts().get(empty) == 0 && !result.counts().containsKey(unknown), "Each binding shows physical count; unknown is not zero");
         check(result.loaded() == 2 && result.unavailable() == 1, "Physical containers versus unavailable bindings");
+        check(!new WarehouseStock.Coverage(2, 0, 0, result.unavailable()).complete(),
+                "Unread saved bindings make an otherwise complete area scan incomplete");
+        check(!new WarehouseStock.Coverage(2, 0, 1, 0).complete(), "Unloaded chunks make a scan incomplete");
+        check(!new WarehouseStock.Coverage(2, 1, 0, 0).complete(), "Unread area chests make a scan incomplete");
+        check(new WarehouseStock.Coverage(2, 0, 0, 0).complete(), "All known coverage is complete");
+        var display = new WarehouseStock.Display();
+        display.area(a, b, Map.of("minecraft:stone", 12));
+        display.bound(a, Map.of("minecraft:stone", 5));
+        display.bound(b, Map.of("minecraft:stone", 7));
+        display.bound(unknown, Map.of("minecraft:copper_ingot", 9, "minecraft:stone", 3));
+        check(display.finish().equals(Map.of("minecraft:stone", 15L, "minecraft:copper_ingot", 9L)),
+                "Fully scanned double chest is counted once; unique bound out-of-area items remain selectable");
+        var crossing = new WarehouseStock.Display();
+        crossing.area(a, null, Map.of("minecraft:stone", 5));
+        crossing.bound(a, Map.of("minecraft:stone", 5));
+        crossing.bound(b, Map.of("minecraft:stone", 7));
+        crossing.bound(b, Map.of("minecraft:stone", 7));
+        check(crossing.finish().equals(Map.of("minecraft:stone", 12L)), "Only the uncovered half is added for a bound crossing chest");
         for (int height : new int[] {150, 170, 240, 480}) {
             int frameHeight = Layout.frame(320, height).height();
             for (boolean categories : new boolean[] {false, true}) {

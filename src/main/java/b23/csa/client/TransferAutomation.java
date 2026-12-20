@@ -1,7 +1,9 @@
 package b23.csa.client;
 
+import b23.csa.mixin.ClientLevelPredictionAccessor;
 import b23.csa.storage.CatalogStore;
 import b23.csa.storage.ChestKey;
+import b23.csa.storage.WarehouseRegion;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -17,6 +19,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -38,7 +41,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class TransferAutomation {
     private enum State {
-        PREPARE, SELECT, WALK_TO_SOURCE, OPEN_SOURCE, TAKE_SOURCE, CLOSE,
+        PREPARE, SELECT, WALK_TO_SOURCE, CHECK_SORT_ROUTE, OPEN_SOURCE, TAKE_SOURCE, CLOSE, SORT_REPLAN,
         WALK_TO_OUTPUT, OPEN_OUTPUT, PUT_OUTPUT, DONE
     }
 
@@ -48,38 +51,43 @@ public final class TransferAutomation {
     private static final int PATH_SLICE = 64;
     private static final int OPEN_TIMEOUT = 60;
     private static final int CLOSE_TIMEOUT = 30;
+    private static final int CLICK_ACK_TIMEOUT = 100;
     private static final int CLICK_SETTLE = 5;
+    private static final int CLICKS_PER_TICK = 4;
     private static final int WALK_STUCK = 80;
 
     private static TransferAutomation current;
-    private static long nextGeneration;
 
     private final IntegratedServer server;
     private final ClientLevel level;
     private final CatalogStore catalog;
     private final String region;
-    private final String itemId;
-    private final String itemName;
-    private final int maxStack;
-    private final int requested;
-    private final CatalogStore.BoundChest output;
-    private final long generation;
+    private final WarehouseRegion bounds;
+    private TransferTrip trip;
+    private int orderSize;
+    private CatalogStore.BoundChest output;
+    private final java.util.ArrayDeque<SortJob> sortJobs = new java.util.ArrayDeque<>();
+    private SortJob sortJob;
+    private List<TransferSupplyReader.SortBinding> sortBindings;
+    private CatalogStore.BoundChest sortOutput;
+    private Map<String, java.util.Set<String>> sortRules;
+    private final java.util.Set<SortPair> blockedSortPairs = new java.util.HashSet<>();
 
-    private List<WarehouseOrder.Line> order = List.of();
-    private int orderIndex;
+    private record SortPair(ChestKey from, ChestKey to) {}
+    private long sortedDelivered;
+    private long sortLeft;
+    private long sortSkipped;
+
+    private record SortJob(ContainerLookup.Found from, ContainerLookup.Found to, List<WarehouseOrder.Line> items) {}
+
     private State state = State.PREPARE;
     private int stateTicks;
-    private long totalTicks;
     private boolean cancelRequested;
     private String progress = "";
     private BlockPos highlight;
 
-    private int delivered;
-    private int tripTaken;
-    private int tripCap;
-    private int pendingAmount;
     private ChestKey sourceKey;
-    private final Map<ChestKey, Integer> account = new HashMap<>();
+    private final Map<ChestKey, Map<String, Integer>> account = new HashMap<>();
     private final Map<ChestKey, ContainerLookup.Found> sourceTargets = new HashMap<>();
     private ContainerLookup.Found outputTarget;
 
@@ -95,30 +103,41 @@ public final class TransferAutomation {
     private double bestWalkDistance;
 
     private BlockPos openPos;
-    private int openTries;
+    private Integer openSequence;
     private int openRepaths;
     private final java.util.Set<BlockPos> failedOpenStands = new java.util.HashSet<>();
     private int menuWait;
+    private OpenReceipt receipt;
+    private AbstractContainerMenu authorizedMenu;
+    private AbstractContainerMenu authorizedServerMenu;
+    private static volatile AbstractContainerMenu observedSortMenu;
+
+    private record OpenReceipt(int id, ContainerLookup.Found target, AbstractContainerMenu serverMenu) {}
 
     private ClickRun run;
 
     private TransferAutomation(IntegratedServer server, ClientLevel level, CatalogStore catalog, String region,
-                               String itemId, String itemName, int maxStack, int requested,
-                               CatalogStore.BoundChest output) {
+                               WarehouseRegion bounds) {
         this.server = server;
         this.level = level;
         this.catalog = catalog;
         this.region = region;
-        this.itemId = itemId;
-        this.itemName = itemName;
-        this.maxStack = maxStack;
-        this.requested = requested;
-        this.output = output;
-        this.generation = ++nextGeneration;
+        this.bounds = bounds;
     }
 
-    /** Starts an ordered batch; each line completes before the next uses the existing mover. */
-    static String startOrder(Minecraft client, CatalogStore catalog, String region, CatalogStore.BoundChest expectedOutput,
+    private void setJob(CatalogStore.BoundChest destination, List<WarehouseOrder.Line> order) {
+        output = destination;
+        orderSize = order.size();
+        trip = new TransferTrip(order, TransferAutomation::stackLimit);
+    }
+
+    private static int stackLimit(String id) {
+        ItemStack icon = ItemCatalog.stack(id);
+        return icon == null || !icon.isStackable() ? 1 : icon.getMaxStackSize();
+    }
+
+    /** Starts an ordered batch; all requested items share available inventory capacity. */
+    static String startOrder(Minecraft client, CatalogStore catalog, String region, WarehouseRegion bounds, CatalogStore.BoundChest expectedOutput,
                              List<WarehouseOrder.Line> order) {
         if (current != null) return Ui.text("transfer.busy");
         var server = client.getSingleplayerServer();
@@ -126,7 +145,8 @@ public final class TransferAutomation {
         var player = client.player;
         if (server == null || server.isPublished() || level == null || player == null || client.gui.overlay() != null
                 || player.isSpectator()) return Ui.text("transfer.unavailable");
-        if (order.isEmpty() || order.stream().anyMatch(line -> line.count() <= 0 || line.item().isBlank())) {
+        if (order.isEmpty() || order.stream().anyMatch(line -> line.count() <= 0 || line.item().isBlank())
+                || order.stream().map(WarehouseOrder.Line::item).distinct().count() != order.size()) {
             return Ui.text("transfer.invalid");
         }
         CatalogStore.BoundChest output;
@@ -137,23 +157,119 @@ public final class TransferAutomation {
             return Ui.text("transfer.unavailable");
         }
         if (output == null || !output.equals(expectedOutput)) return Ui.text("order.set_output");
-        startLine(client, server, level, catalog, region, output, List.copyOf(order), 0);
+        current = new TransferAutomation(server, level, catalog, region, bounds);
+        current.setJob(output, order);
+        current.message(client, Ui.text("transfer.batch_start", order.size(), position(output.key())), true);
         return null;
     }
 
-    private static void startLine(Minecraft client, IntegratedServer server, ClientLevel level, CatalogStore catalog,
-                                  String region, CatalogStore.BoundChest output, List<WarehouseOrder.Line> order, int index) {
-        var line = order.get(index);
-        String itemId = line.item();
-        ItemStack icon = ItemCatalog.stack(itemId);
-        int maxStack = icon == null || !icon.isStackable() ? 1 : icon.getMaxStackSize();
-        var automation = new TransferAutomation(server, level, catalog, region, itemId,
-                ItemCatalog.displayName(itemId), maxStack, line.count(), output);
-        automation.order = order;
-        automation.orderIndex = index;
-        current = automation;
-        automation.message(client, Ui.text("transfer.progress_start", automation.itemName,
-                position(output.key()), automation.requested), false);
+    static String startSort(Minecraft client, CatalogStore catalog, String region, WarehouseRegion bounds,
+                            TransferSupplyReader.SortInventory inventory, Map<String, java.util.Set<String>> rules,
+                            List<TransferSupplyReader.SortBinding> bindings, CatalogStore.BoundChest output) {
+        if (current != null) return Ui.text("transfer.busy");
+        var server = client.getSingleplayerServer();
+        var level = client.level;
+        var player = client.player;
+        if (server == null || server.isPublished() || level == null || player == null || client.gui.overlay() != null
+                || player.isSpectator()) return Ui.text("transfer.unavailable");
+        if (!level.dimension().identifier().toString().equals(bounds.dimension())) return Ui.text("transfer.unavailable");
+        var task = new TransferAutomation(server, level, catalog, region, bounds);
+        task.sortRules = Map.copyOf(rules);
+        task.sortBindings = List.copyOf(bindings);
+        task.sortOutput = output;
+        task.planSort(inventory);
+        if (task.sortJobs.isEmpty()) return Ui.text("sort.done", 0, task.sortLeft, task.sortSkipped);
+        current = task;
+        task.advanceSort(client);
+        return null;
+    }
+
+    private void planSort(TransferSupplyReader.SortInventory inventory) {
+        var plan = WarehouseSort.plan(inventory.boxes(), sortRules, TransferAutomation::stackLimit,
+                (from, to) -> !blockedSortPairs.contains(new SortPair(from, to)));
+        sortLeft = plan.left();
+        sortSkipped = inventory.skipped();
+        sortJobs.clear();
+        for (var move : plan.moves()) {
+            sortJobs.add(new SortJob(inventory.targets().get(move.from()), inventory.targets().get(move.to()), move.items()));
+        }
+    }
+
+    private void rejectSortRoute() {
+        // Called before opening the source, when no items from this trip have been picked up.
+        blockedSortPairs.add(new SortPair(sortJob.from().key(), sortJob.to().key()));
+        sortedDelivered += trip.delivered();
+        trip = new TransferTrip(List.of(), TransferAutomation::stackLimit);
+        sortJob = null;
+        resetApproach();
+        enter(State.SORT_REPLAN);
+    }
+
+    private void tickSortReplan(Minecraft client) {
+        if (cancelRequested) { finishCancelled(client); return; }
+        if (stateTicks == 1) TransferSupplyReader.requestSort(client, sortBindings, sortOutput, bounds.dimension(), inventory -> {
+            if (current != this || state != State.SORT_REPLAN) return;
+            if (cancelRequested) { finishCancelled(client); return; }
+            if (inventory == null) { fail(client, Ui.text("transfer.reason.failed")); return; }
+            planSort(inventory);
+            advanceSort(client);
+        });
+        if (stateTicks > 120 && current == this) fail(client, Ui.text("transfer.reason.failed"));
+    }
+
+    private static CatalogStore.BoundChest binding(ContainerLookup.Found found) {
+        return new CatalogStore.BoundChest(found.key(), found.kind().id());
+    }
+
+    private void advanceSort(Minecraft client) {
+        if (sortJob != null) sortedDelivered += trip.delivered();
+        sortJob = sortJobs.poll();
+        if (sortJob == null) {
+            finish(client, Ui.text("sort.done", sortedDelivered, sortLeft, sortSkipped), false);
+            return;
+        }
+        setJob(binding(sortJob.to()), sortJob.items());
+        message(client, Ui.text("sort.progress", position(sortJob.from().key()), position(sortJob.to().key())), true);
+        enter(State.PREPARE);
+    }
+
+    /** Confirms a serialized vanilla interaction, including a refusal that opened no menu. */
+    public static void containerUseFinished(ServerPlayer player, int sequence, AbstractContainerMenu menu, ChestAudit.Opened opened) {
+        if (!(player.level().getServer() instanceof IntegratedServer local) || local.isPublished()) return;
+        var uuid = player.getUUID();
+        int id = menu == null ? -1 : menu.containerId;
+        var client = Minecraft.getInstance();
+        client.execute(() -> {
+            var active = current;
+            if (active == null || active.server != local || client.player == null || !client.player.getUUID().equals(uuid)
+                    || active.openSequence == null || active.openSequence != sequence) return;
+            if (active.state == State.OPEN_SOURCE || active.state == State.OPEN_OUTPUT) {
+                active.receipt = new OpenReceipt(id, opened == null ? null : opened.found(), menu);
+            }
+        });
+    }
+
+    /** Calls vanilla once; observes the authoritative mutation while on the integrated-server thread. */
+    public static void observeVanillaClick(ServerPlayer player, AbstractContainerMenu menu, int slot, int button, ContainerInput input) {
+        int size = containerSize(menu);
+        if (menu != observedSortMenu || size <= 0 || (input != ContainerInput.QUICK_MOVE && input != ContainerInput.PICKUP)
+                || !(player.level().getServer() instanceof IntegratedServer local) || local.isPublished()) {
+            menu.clicked(slot, button, input, player);
+            return;
+        }
+        var click = new TransferPlanner.Click(slot, button,
+                input == ContainerInput.QUICK_MOVE ? TransferPlanner.Action.QUICK_MOVE : TransferPlanner.Action.PICKUP);
+        var before = readView(menu, size);
+        menu.clicked(slot, button, input, player);
+        var after = readView(menu, size);
+        var uuid = player.getUUID();
+        var client = Minecraft.getInstance();
+        client.execute(() -> {
+            var active = current;
+            if (active == null || active.server != local || active.authorizedServerMenu != menu || active.run == null || active.run.batch == null
+                    || client.player == null || !client.player.getUUID().equals(uuid)) return;
+            active.run.batch.confirm(click, before, after);
+        });
     }
 
     public static boolean isActive() { return current != null; }
@@ -194,7 +310,6 @@ public final class TransferAutomation {
     // ------------------------------------------------------------------ state machine
 
     private void step(Minecraft client) {
-        totalTicks++;
         if (!stillValid(client)) {
             fail(client, Ui.text("transfer.reason.interrupted"));
             return;
@@ -209,17 +324,17 @@ public final class TransferAutomation {
             case PREPARE -> tickPrepare(client);
             case SELECT -> tickSelect(client);
             case WALK_TO_SOURCE -> tickWalk(client, input, State.OPEN_SOURCE);
+            case CHECK_SORT_ROUTE -> tickCheckSortRoute(client);
+            case SORT_REPLAN -> tickSortReplan(client);
             case OPEN_SOURCE -> tickOpen(client, State.TAKE_SOURCE);
-            case TAKE_SOURCE -> tickClick(client, MenuPurpose.SOURCE_TAKE);
+            case TAKE_SOURCE -> tickClick(client, true);
             case CLOSE -> tickClose(client);
             case WALK_TO_OUTPUT -> tickWalk(client, input, State.OPEN_OUTPUT);
             case OPEN_OUTPUT -> tickOpen(client, State.PUT_OUTPUT);
-            case PUT_OUTPUT -> tickClick(client, MenuPurpose.OUTPUT_PUT);
+            case PUT_OUTPUT -> tickClick(client, false);
             case DONE -> { }
         }
     }
-
-    private enum MenuPurpose { SOURCE_TAKE, OUTPUT_PUT }
 
     private boolean stillValid(Minecraft client) {
         return client.getSingleplayerServer() == server && !server.isPublished() && client.level == level
@@ -233,9 +348,13 @@ public final class TransferAutomation {
     }
 
     private void tickPrepare(Minecraft client) {
+        if (cancelRequested) { finishCancelled(client); return; }
         if (stateTicks == 1) {
-            TransferSupplyReader.request(client, warehouseChests(), itemId, maxStack,
-                    level.dimension().identifier().toString(), output, supply -> {
+            var items = trip.outstanding().stream().map(WarehouseOrder.Line::item).collect(java.util.stream.Collectors.toUnmodifiableSet());
+            var from = sortJob == null ? null : sortJob.from();
+            var to = sortJob == null ? null : sortJob.to();
+            TransferSupplyReader.request(client, from == null ? warehouseChests() : List.of(binding(from)), items,
+                    level.dimension().identifier().toString(), output, bounds, from, to, supply -> {
                         if (current != this || state != State.PREPARE) return;
                         onSupply(client, supply);
                     });
@@ -244,52 +363,45 @@ public final class TransferAutomation {
     }
 
     private void onSupply(Minecraft client, TransferSupplyReader.Supply supply) {
-        if (state != State.PREPARE) return;
+        if (cancelRequested) { finishCancelled(client); return; }
         if (supply == null) { fail(client, Ui.text("transfer.reason.failed")); return; }
+        if (sortJob != null && (supply.outputTarget() == null || supply.sources().isEmpty())) {
+            rejectSortRoute();
+            return;
+        }
         if (supply.outputTarget() == null) { fail(client, Ui.text("transfer.reason.output_missing")); return; }
-        int left = requested - delivered;
-        if (left <= 0) { enter(State.SELECT); return; }
-        long looseTotal = supply.sources().stream().mapToLong(TransferSupplyReader.SourceSupply::looseCount).sum();
-        if (looseTotal < left) {
-            fail(client, Ui.text("transfer.reason.supply", left, looseTotal));
-            return;
+        var outstanding = trip.outstanding();
+        var totals = new HashMap<String, Long>();
+        for (var source : supply.sources()) source.loose().forEach((item, count) -> totals.merge(item, (long) count, Long::sum));
+        for (var line : outstanding) {
+            long available = totals.getOrDefault(line.item(), 0L);
+            if (available < line.count()) {
+                fail(client, ItemCatalog.displayName(line.item()) + ": " + Ui.text("transfer.reason.supply", line.count(), available));
+                return;
+            }
         }
-        if (supply.outputRoom() < left) {
-            fail(client, Ui.text("transfer.reason.output_room", left, supply.outputRoom()));
-            return;
-        }
-        var slots = inventorySlots(client.player);
-        int room = TransferPlanner.room(slots, 0, slots.size(), itemId, maxStack);
-        int target = Math.min(left, room);
-        if (target <= 0) { fail(client, Ui.text("transfer.reason.inventory")); return; }
-        tripCap = target;
+        if (!supply.outputRoom().fits(outstanding, trip::limit)) { fail(client, Ui.text("order.room")); return; }
         outputTarget = supply.outputTarget();
         account.clear();
         sourceTargets.clear();
         unavailableSources.clear();
         for (var source : supply.sources()) {
             sourceTargets.put(source.target().key(), source.target());
-            account.put(source.target().key(), source.looseCount());
+            account.put(source.target().key(), source.loose());
         }
         enter(State.SELECT);
     }
 
     private void tickSelect(Minecraft client) {
         if (cancelRequested) {
-            if (tripTaken > 0) { walkToOutput(client); return; }
-            finish(client, Ui.text("transfer.cancelled", delivered), false);
+            if (trip.carried() > 0) walkToOutput(client);
+            else finishCancelled(client);
             return;
         }
-        if (tripTaken >= tripCap) { walkToOutput(client); return; }
-        int need = Math.min(tripCap - tripTaken, requested - delivered - tripTaken);
-        if (need <= 0) { walkToOutput(client); return; }
-        if (!availableSources().isEmpty()) {
-            beginSourceWalk();
-            return;
-        }
-        if (tripTaken > 0) { walkToOutput(client); return; }
-        fail(client, unavailableSources.isEmpty() ? Ui.text("transfer.reason.supply", requested - delivered, 0)
-                : Ui.text("transfer.reason.no_source_path"));
+        var slots = inventorySlots(client.player);
+        if (!availableSources(slots).isEmpty()) { beginSourceWalk(); return; }
+        if (trip.carried() > 0) { walkToOutput(client); return; }
+        fail(client, Ui.text(unavailableSources.isEmpty() ? "transfer.reason.inventory" : "transfer.reason.no_source_path"));
     }
 
     private void beginSourceWalk() {
@@ -308,8 +420,8 @@ public final class TransferAutomation {
         }
     }
 
-    private List<ChestKey> availableSources() {
-        return account.entrySet().stream().filter(e -> e.getValue() > 0 && !unavailableSources.contains(e.getKey()))
+    private List<ChestKey> availableSources(List<TransferPlanner.Stack> inventory) {
+        return account.entrySet().stream().filter(e -> !unavailableSources.contains(e.getKey()) && trip.nextLoad(inventory, e.getValue()) != null)
                 .map(Map.Entry::getKey).sorted(java.util.Comparator.comparingInt(ChestKey::x)
                         .thenComparingInt(ChestKey::y).thenComparingInt(ChestKey::z)).toList();
     }
@@ -339,15 +451,15 @@ public final class TransferAutomation {
 
     private void walkToOutput(Minecraft client) {
         highlight = new BlockPos(output.key().x(), output.key().y(), output.key().z());
-        message(client, Ui.text("transfer.progress_output", itemName, position(output.key()), tripTaken), true);
+        message(client, Ui.text("transfer.batch_output", position(output.key()), trip.carried()), true);
         resetApproach();
         enter(State.WALK_TO_OUTPUT);
     }
 
     private void tickWalk(Minecraft client, ScriptedInput input, State arrival) {
         if (state == State.WALK_TO_SOURCE && cancelRequested) {
-            if (tripTaken > 0) { walkToOutput(client); return; }
-            finish(client, Ui.text("transfer.cancelled", delivered), false);
+            if (trip.carried() > 0) { walkToOutput(client); return; }
+            finishCancelled(client);
             return;
         }
         if (client.gui.screen() != null) { fail(client, Ui.text("transfer.reason.interrupted")); return; }
@@ -377,6 +489,7 @@ public final class TransferAutomation {
             if (limit) {
                 // An individual retry is not evidence that the other candidates cannot be used.
                 if (state == State.WALK_TO_SOURCE && sourceKey != null) walkFailed(client);
+                else if (state == State.WALK_TO_SOURCE && trip.carried() > 0) walkToOutput(client);
                 else fail(client, Ui.text("transfer.reason.path_limit"));
                 return;
             }
@@ -388,7 +501,7 @@ public final class TransferAutomation {
                 var access = route.access(nodeEye(player, goal, new WorldView(level, blockedEdges)));
                 if (access != null) {
                     highlight = access.hit().getBlockPos();
-                    message(client, Ui.text("transfer.walk", itemName, position(access.target().key())), true);
+                    message(client, Ui.text("transfer.batch_source", position(access.target().key()), trip.carried()), true);
                 }
             }
         }
@@ -451,7 +564,7 @@ public final class TransferAutomation {
     private void walkFailed(Minecraft client) {
         if (state == State.WALK_TO_SOURCE) {
             if (sourceKey != null) unavailableSources.add(sourceKey);
-            else unavailableSources.addAll(availableSources());
+            else unavailableSources.addAll(availableSources(inventorySlots(client.player)));
             enter(State.SELECT);
         } else {
             fail(client, Ui.text("transfer.reason.path", position(highlight)));
@@ -460,7 +573,7 @@ public final class TransferAutomation {
 
     private boolean initRoute(LocalPlayer player) {
         var targets = switch (state) {
-            case WALK_TO_SOURCE -> sourceKey == null ? availableSources()
+            case WALK_TO_SOURCE -> sourceKey == null ? availableSources(inventorySlots(player))
                     .stream().map(sourceTargets::get).toList() : List.of(sourceTargets.get(sourceKey));
             case WALK_TO_OUTPUT -> List.of(outputTarget);
             default -> List.<ContainerLookup.Found>of();
@@ -472,15 +585,50 @@ public final class TransferAutomation {
     private void arrive(Minecraft client, State arrival, ChestKey key, BlockPos hitBlock) {
         if (arrival == State.OPEN_SOURCE) {
             sourceKey = key;
-            pendingAmount = Math.min(Math.min(tripCap - tripTaken, requested - delivered - tripTaken), account.get(key));
-            message(client, Ui.text("transfer.progress_source", itemName, position(key), delivered, requested), true);
+            message(client, Ui.text("transfer.batch_source", position(key), trip.carried()), true);
         }
         highlight = hitBlock;
         openPos = hitBlock;
-        openTries = 0;
+        openSequence = null;
+        receipt = null;
+        authorizedMenu = null;
+        authorizedServerMenu = null;
+        observedSortMenu = null;
         resetPath();
-        enter(arrival);
+        enter(arrival == State.OPEN_SOURCE && sortJob != null ? State.CHECK_SORT_ROUTE : arrival);
     }
+
+    private void tickCheckSortRoute(Minecraft client) {
+        if (cancelRequested) { finishCancelled(client); return; }
+        var player = client.player;
+        if (client.gui.screen() != null || player.containerMenu != player.inventoryMenu) {
+            fail(client, Ui.text("transfer.reason.interrupted"));
+            return;
+        }
+        var source = ContainerRoute.target(level, sortJob.from());
+        if (source == null || ContainerRoute.hit(level, player, player.getEyePosition(), player.blockInteractionRange(), source) == null) {
+            beginSourceWalk();
+            return;
+        }
+        if (route == null) route = new ContainerRoute(level, player, List.of(sortJob.to()));
+        if (route.empty()) { rejectSortRoute(); return; }
+        if (route.access(player.getEyePosition()) == null) {
+            var world = new WorldView(level, blockedEdges);
+            var start = startNode(player, world);
+            if (start == null) { rejectSortRoute(); return; }
+            if (pathSearch == null || !start.equals(sortRouteStart)) {
+                sortRouteStart = start;
+                pathSearch = new PathPlanner.Search(world, start, n -> route.access(nodeEye(player, n, world)) != null,
+                        route::estimate, PATH_BUDGET);
+            }
+            if (!pathSearch.advance(PATH_SLICE)) return;
+            if (pathSearch.result() == null) { rejectSortRoute(); return; }
+        }
+        resetPath();
+        enter(State.OPEN_SOURCE);
+    }
+
+    private PathPlanner.Node sortRouteStart;
 
     private PathPlanner.Search buildSearch(LocalPlayer player) {
         var world = new WorldView(level, blockedEdges);
@@ -528,44 +676,56 @@ public final class TransferAutomation {
     // ------------------------------------------------------------------ opening menus
 
     private void tickOpen(Minecraft client, State afterOpen) {
-        if (state == State.OPEN_SOURCE && cancelRequested && client.player.containerMenu == client.player.inventoryMenu) {
-            if (tripTaken > 0) { walkToOutput(client); return; }
-            finish(client, Ui.text("transfer.cancelled", delivered), false);
-            return;
-        }
         var player = client.player;
         var menu = player.containerMenu;
-        if (menu != player.inventoryMenu && containerSize(menu) > 0 && client.gui.screen() != null) {
-            openTries = 0;
-            if (menuWait > 0) {
-                if (--menuWait > 0) return;
-                if (ContainerRoute.target(level, expectedOpenTarget()) == null) {
-                    fail(client, Ui.text("transfer.reason.open", position(openPos)));
-                    return;
-                }
-                onMenuOpened(client, menu, containerSize(menu), afterOpen);
+        boolean stopTaking = state == State.OPEN_SOURCE && cancelRequested;
+        if (openSequence == null) {
+            if (menu != player.inventoryMenu || client.gui.screen() != null) {
+                fail(client, Ui.text("transfer.reason.open", position(openPos)));
                 return;
             }
-            // Let the server's slot contents arrive before planning any click.
-            menuWait = 2;
-            return;
-        }
-        if (client.gui.screen() != null && stateTicks > 12) {
-            fail(client, Ui.text("transfer.reason.open", position(openPos)));
-            return;
-        }
-        if (stateTicks == 1 || stateTicks == 22 || stateTicks == 44) {
-            if (openPos == null) { openFailed(client); return; }
+            if (stopTaking) { enter(State.SELECT); return; }
             var target = ContainerRoute.target(level, expectedOpenTarget());
             var hit = target == null ? null : ContainerRoute.hit(level, player, player.getEyePosition(),
                     player.blockInteractionRange(), target);
             if (hit == null) { openFailed(client); return; }
             openPos = hit.getBlockPos();
-            openTries++;
             face(player, hit.getLocation());
+            var prediction = ((ClientLevelPredictionAccessor) (Object) level).b23csa$prediction();
+            int before = prediction.currentSequence();
             client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+            int sent = prediction.currentSequence();
+            if (sent == before) { openFailed(client); return; }
+            openSequence = sent;
+            return;
         }
-        if (stateTicks > OPEN_TIMEOUT && openTries > 0) openFailed(client);
+        if (receipt != null) {
+            if (receipt.id() == -1 && menu == player.inventoryMenu && client.gui.screen() == null) {
+                if (stopTaking) enter(State.SELECT);
+                else openFailed(client);
+                return;
+            }
+            if (receipt.id() >= 0 && menu != player.inventoryMenu && menu.containerId == receipt.id()) {
+                var expected = expectedOpenTarget();
+                if (expected == null || !expected.equals(receipt.target()) || ContainerRoute.target(level, expected) == null
+                        || containerSize(menu) <= 0) {
+                    fail(client, Ui.text("transfer.reason.open", position(openPos)));
+                    return;
+                }
+                if (stopTaking) { closeMenu(AfterClose.SELECT); return; }
+                if (client.gui.screen() != null) {
+                    if (menuWait == 0) { menuWait = 2; return; }
+                    if (--menuWait > 0) return;
+                    authorizedMenu = menu;
+                    authorizedServerMenu = receipt.serverMenu();
+                    if (sortJob != null) observedSortMenu = authorizedServerMenu;
+                    onMenuOpened(client, menu, containerSize(menu), afterOpen);
+                    return;
+                }
+            }
+        }
+        // Never retry or switch targets with an unresolved request; a late menu could still arrive.
+        if (stateTicks > OPEN_TIMEOUT) fail(client, Ui.text("transfer.reason.open", position(openPos)));
     }
 
     private ContainerLookup.Found expectedOpenTarget() {
@@ -596,54 +756,42 @@ public final class TransferAutomation {
     }
 
     private void onMenuOpened(Minecraft client, AbstractContainerMenu menu, int containerSize, State afterOpen) {
-        if (afterOpen == State.TAKE_SOURCE) {
-            int now = countItem(menu, containerSize, itemId);
-            account.put(sourceKey, now);
-            pendingAmount = Math.min(pendingAmount, now);
-            if (pendingAmount == 0) { closeMenu(client, AfterClose.SELECT); return; }
-            run = beginRun(client, menu, containerSize, true, pendingAmount);
-            if (run != null) enter(State.TAKE_SOURCE);
-        } else if (afterOpen == State.PUT_OUTPUT) {
-            run = beginRun(client, menu, containerSize, false, tripTaken);
-            if (run != null) enter(State.PUT_OUTPUT);
+        boolean take = afterOpen == State.TAKE_SOURCE;
+        if (!take && !fitsOutput(readView(menu, containerSize))) { fail(client, Ui.text("order.room")); return; }
+        enter(afterOpen);
+        tickClick(client, take);
+    }
+
+    private boolean fitsOutput(TransferPlanner.View view) {
+        int empty = 0;
+        var partial = new HashMap<String, Long>();
+        var cargo = trip.cargo();
+        var items = cargo.stream().map(WarehouseOrder.Line::item).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        for (var stack : view.slots().subList(0, view.containerSize())) {
+            if (stack.empty()) empty++;
+            else if (items.contains(stack.id())) partial.merge(stack.id(), (long) Math.max(0, trip.limit(stack.id()) - stack.count()), Long::sum);
         }
+        return view.cursor().empty() && new WarehouseOrder.OutputRoom(empty, partial).fits(cargo, trip::limit);
     }
 
     private void tickClose(Minecraft client) {
         var player = client.player;
-        if (stateTicks == 1) {
-            if (player.containerMenu != player.inventoryMenu) player.closeContainer();
-        }
+        if (stateTicks == 1 && player.containerMenu != player.inventoryMenu) player.closeContainer();
         if (player.containerMenu == player.inventoryMenu && client.gui.screen() == null) {
-            onClosed(client);
+            if (closeNext == AfterClose.SELECT) enter(State.SELECT);
+            else if (cancelRequested) finishCancelled(client);
+            else if (trip.done() && sortJob != null) advanceSort(client);
+            else if (trip.done()) finish(client, Ui.text("order.done", orderSize, position(output.key())), false);
+            else enter(State.PREPARE);
             return;
         }
-        if (stateTicks > CLOSE_TIMEOUT) { fail(client, Ui.text("transfer.reason.interrupted")); }
-    }
-
-    private void onClosed(Minecraft client) {
-        switch (closeNext) {
-            case SELECT -> enter(State.SELECT);
-            case TRIP_END -> {
-                if (delivered >= requested && !cancelRequested && orderIndex + 1 < order.size()) {
-                    finish(client, Ui.text("transfer.done", delivered, itemName, position(output.key())), false);
-                    startLine(client, server, level, catalog, region, output, order, orderIndex + 1);
-                } else if (delivered >= requested && !cancelRequested) {
-                    String done = order.size() > 1 ? Ui.text("order.done", order.size(), position(output.key()))
-                            : Ui.text("transfer.done", delivered, itemName, position(output.key()));
-                    finish(client, done, false);
-                } else if (cancelRequested) {
-                    finish(client, Ui.text("transfer.cancelled", delivered), false);
-                } else {
-                    enter(State.PREPARE);
-                }
-            }
-        }
+        if (stateTicks > CLOSE_TIMEOUT) fail(client, Ui.text("transfer.reason.interrupted"));
     }
 
     private AfterClose closeNext = AfterClose.SELECT;
 
-    private void closeMenu(Minecraft client, AfterClose next) {
+    private void closeMenu(AfterClose next) {
+        observedSortMenu = null;
         closeNext = next;
         enter(State.CLOSE);
     }
@@ -651,116 +799,146 @@ public final class TransferAutomation {
     // ------------------------------------------------------------------ exact click runs
 
     private static final class ClickRun {
+        final AbstractContainerMenu menu;
+        final WarehouseOrder.Line line;
         final boolean take;
-        final int amount;
-        final int containerSize;
         final int beforeInventory;
         final int beforeContainer;
         int pickSlot = -1;
+        final TransferClickBatch batch;
         int settle = -1;
-        long fingerprint = -1;
-        int stallTicks;
-        int ticks;
+        int expectedMoved;
+        int ackWait;
+        int clicks;
 
-        ClickRun(boolean take, int amount, int containerSize, int beforeInventory, int beforeContainer) {
+        ClickRun(AbstractContainerMenu menu, WarehouseOrder.Line line, boolean take, TransferPlanner.View view, boolean sort) {
+            batch = sort ? new TransferClickBatch() : null;
+            this.menu = menu;
+            this.line = line;
             this.take = take;
-            this.amount = amount;
-            this.containerSize = containerSize;
-            this.beforeInventory = beforeInventory;
-            this.beforeContainer = beforeContainer;
+            this.beforeInventory = inventoryCount(view, line.item());
+            this.beforeContainer = containerCount(view, line.item());
+        }
+
+        int moved(TransferPlanner.View view) {
+            return take ? inventoryCount(view, line.item()) - beforeInventory : containerCount(view, line.item()) - beforeContainer;
+        }
+
+        boolean consistent(TransferPlanner.View view) {
+            int invDelta = inventoryCount(view, line.item()) - beforeInventory;
+            int boxDelta = containerCount(view, line.item()) - beforeContainer;
+            int moved = take ? invDelta : boxDelta;
+            var cursor = view.cursor();
+            return moved >= 0 && moved <= line.count()
+                    && (cursor.empty() || line.item().equals(cursor.id())) && invDelta + boxDelta + cursor.count() == 0;
         }
     }
 
-    private ClickRun beginRun(Minecraft client, AbstractContainerMenu menu, int containerSize, boolean take, int amount) {
-        if (amount <= 0) { fail(client, Ui.text("transfer.reason.verify")); return null; }
-        if (menu.getCarried() != null && !menu.getCarried().isEmpty()) {
-            fail(client, Ui.text("transfer.reason.verify"));
-            return null;
+    private WarehouseOrder.Line chooseLine(TransferPlanner.View view, boolean take) {
+        if (!take) return trip.nextUnload();
+        if (cancelRequested) return null;
+        var supply = new HashMap<String, Integer>();
+        for (var stack : view.slots().subList(0, view.containerSize())) {
+            if (!stack.empty()) supply.merge(stack.id(), stack.count(), Integer::sum);
         }
-        var view = readView(menu, containerSize);
-        boolean feasible = take ? TransferPlanner.canTake(view, itemId, amount, maxStack)
-                : TransferPlanner.canPut(view, itemId, amount, maxStack);
-        if (!feasible) {
-            fail(client, Ui.text(take ? "transfer.reason.supply_changed" : "transfer.reason.output_room_changed"));
-            return null;
-        }
-        int beforeInventory = TransferPlanner.count(view.slots(), containerSize, containerSize + 36, itemId);
-        int beforeContainer = TransferPlanner.count(view.slots(), 0, containerSize, itemId);
-        return new ClickRun(take, amount, containerSize, beforeInventory, beforeContainer);
+        account.put(sourceKey, supply);
+        return trip.nextLoad(view.slots().subList(view.inventoryStart(), view.inventoryEnd()), supply);
     }
 
-    private void tickClick(Minecraft client, MenuPurpose purpose) {
+    private void tickClick(Minecraft client, boolean take) {
         var player = client.player;
         var menu = player.containerMenu;
-        int containerSize = containerSize(menu);
-        if (menu == player.inventoryMenu || containerSize <= 0) {
+        int size = containerSize(menu);
+        if (menu == player.inventoryMenu || menu != authorizedMenu || size <= 0 || (run != null && run.menu != menu)) {
             fail(client, Ui.text("transfer.reason.interrupted"));
             return;
         }
-        if (run == null) { fail(client, Ui.text("transfer.reason.verify")); return; }
-        var view = readView(menu, containerSize);
-        if (run.settle >= 0) {
-            if (--run.settle > 0) return;
-            boolean ok = view.cursor().empty() && (run.take
-                    ? TransferPlanner.count(view.slots(), containerSize, containerSize + 36, itemId) == run.beforeInventory + run.amount
-                    && TransferPlanner.count(view.slots(), 0, containerSize, itemId) == run.beforeContainer - run.amount
-                    : TransferPlanner.count(view.slots(), 0, containerSize, itemId) == run.beforeContainer + run.amount
-                    && TransferPlanner.count(view.slots(), containerSize, containerSize + 36, itemId) == run.beforeInventory - run.amount);
-            if (!ok) { fail(client, Ui.text("transfer.reason.verify")); return; }
-            run = null;
-            onRunDone(client, purpose);
-            return;
+        if (run != null && run.batch != null) {
+            if (run.batch.failed()) { fail(client, Ui.text("transfer.reason.verify")); return; }
+            if (run.batch.pending()) {
+                if (++run.ackWait > CLICK_ACK_TIMEOUT) fail(client, Ui.text("transfer.reason.verify"));
+                return;
+            }
+            run.ackWait = 0;
+            if (!run.batch.matchesConfirmed(readView(menu, size))) { fail(client, Ui.text("transfer.reason.verify")); return; }
         }
-        long fingerprint = viewFingerprint(view);
-        if (fingerprint == run.fingerprint) {
-            if (++run.stallTicks > 25) { fail(client, Ui.text("transfer.reason.verify")); return; }
-        } else {
-            run.fingerprint = fingerprint;
-            run.stallTicks = 0;
+        // Wait for this tick's burst before sending another or committing its counts.
+        for (int i = 0; i < CLICKS_PER_TICK; i++) {
+            var view = readView(menu, size);
+            if (run == null) {
+                var line = chooseLine(view, take);
+                if (line == null) {
+                    if (!view.cursor().empty()) { fail(client, Ui.text("transfer.reason.verify")); return; }
+                    closeMenu(take ? AfterClose.SELECT : AfterClose.TRIP_END);
+                    return;
+                }
+                int limit = trip.limit(line.item());
+                boolean feasible = take ? TransferPlanner.canTake(view, line.item(), line.count(), limit)
+                        : TransferPlanner.canPut(view, line.item(), line.count(), limit);
+                if (!view.cursor().empty() || !feasible) { fail(client, Ui.text("transfer.reason.verify")); return; }
+                run = new ClickRun(menu, line, take, view, sortJob != null);
+            }
+            if (!run.consistent(view)) { fail(client, Ui.text("transfer.reason.verify")); return; }
+            String item = run.line.item();
+            int moved = run.moved(view);
+            if (run.settle >= 0) {
+                if (--run.settle > 0) return;
+                if (!view.cursor().empty() || moved != run.expectedMoved) { fail(client, Ui.text("transfer.reason.verify")); return; }
+                confirmMove(take, item, moved);
+                continue;
+            }
+            boolean stopTaking = take && cancelRequested;
+            int remaining = stopTaking ? 0 : run.line.count() - moved;
+            var step = take ? TransferPlanner.nextTake(view, item, remaining, trip.limit(item), run.pickSlot)
+                    : TransferPlanner.nextPut(view, item, remaining, trip.limit(item), run.pickSlot);
+            if (step.error() != null || run.clicks >= 8000) { fail(client, Ui.text("transfer.reason.verify")); return; }
+            if (step.done()) {
+                if (run.batch == null) {
+                    run.expectedMoved = stopTaking ? moved : run.line.count();
+                    run.settle = CLICK_SETTLE;
+                    return;
+                }
+                if (run.batch.pending()) return;
+                if (!view.cursor().empty() || (!stopTaking && moved != run.line.count())) {
+                    fail(client, Ui.text("transfer.reason.verify"));
+                    return;
+                }
+                confirmMove(take, item, moved);
+                continue;
+            }
+            var click = step.click();
+            if (view.cursor().empty() && click.action() == TransferPlanner.Action.PICKUP) run.pickSlot = click.slot();
+            run.clicks++;
+            applyClick(client, menu, click);
+            var predicted = readView(menu, size);
+            if (run.batch != null) run.batch.sent(click, view, predicted);
+            // Stop on a rejected or non-progressing operation rather than repeating it in a burst.
+            if (player.containerMenu != menu || view.equals(predicted)) {
+                fail(client, Ui.text("transfer.reason.verify"));
+                return;
+            }
         }
-        if (++run.ticks > 8000) { fail(client, Ui.text("transfer.reason.verify")); return; }
-        int inventoryNow = TransferPlanner.count(view.slots(), containerSize, containerSize + 36, itemId);
-        int containerNow = TransferPlanner.count(view.slots(), 0, containerSize, itemId);
-        int remaining = run.amount - (run.take ? inventoryNow - run.beforeInventory : containerNow - run.beforeContainer);
-        var step = run.take
-                ? TransferPlanner.nextTake(view, itemId, remaining, maxStack, run.pickSlot)
-                : TransferPlanner.nextPut(view, itemId, remaining, maxStack, run.pickSlot);
-        if (step.error() != null) {
-            fail(client, Ui.text("transfer.reason." + switch (step.error()) {
-                case "source" -> "supply_changed";
-                case "room", "container_room" -> "room_changed";
-                default -> "verify";
-            }));
-            return;
-        }
-        if (step.done()) {
-            run.settle = CLICK_SETTLE;
-            return;
-        }
-        var click = step.click();
-        if (view.cursor().empty() && click.action() == TransferPlanner.Action.PICKUP) {
-            if (run.take && click.slot() < containerSize) run.pickSlot = click.slot();
-            if (!run.take && click.slot() >= containerSize) run.pickSlot = click.slot();
-        }
-        applyClick(client, menu, click);
     }
 
-    private void onRunDone(Minecraft client, MenuPurpose purpose) {
-        if (purpose == MenuPurpose.SOURCE_TAKE) {
-            account.computeIfPresent(sourceKey, (key, count) -> Math.max(0, count - pendingAmount));
-            tripTaken += pendingAmount;
-            closeMenu(client, AfterClose.SELECT);
-        } else {
-            delivered += tripTaken;
-            tripTaken = 0;
-            closeMenu(client, AfterClose.TRIP_END);
+    private void confirmMove(boolean take, String item, int moved) {
+        if (moved > 0) {
+            var confirmed = new WarehouseOrder.Line(item, moved);
+            if (take) trip.loaded(confirmed); else trip.unloaded(confirmed);
         }
+        run = null;
     }
 
     private void applyClick(Minecraft client, AbstractContainerMenu menu, TransferPlanner.Click click) {
-        ContainerInput input = click.action() == TransferPlanner.Action.QUICK_MOVE
-                ? ContainerInput.QUICK_MOVE : ContainerInput.PICKUP;
+        ContainerInput input = click.action() == TransferPlanner.Action.QUICK_MOVE ? ContainerInput.QUICK_MOVE : ContainerInput.PICKUP;
         client.gameMode.handleContainerInput(menu.containerId, click.slot(), click.button(), input, client.player);
+    }
+
+    private static int inventoryCount(TransferPlanner.View view, String item) {
+        return TransferPlanner.count(view.slots(), view.inventoryStart(), view.inventoryEnd(), item);
+    }
+
+    private static int containerCount(TransferPlanner.View view, String item) {
+        return TransferPlanner.count(view.slots(), 0, view.containerSize(), item);
     }
 
     // ------------------------------------------------------------------ menu helpers
@@ -789,27 +967,6 @@ public final class TransferAutomation {
         String id = TransferSupplyReader.itemId(stack);
         if (id == null) return TransferPlanner.Stack.EMPTY;
         return new TransferPlanner.Stack(TransferSupplyReader.plain(stack) ? id : id + "#component", stack.getCount());
-    }
-
-    private static long viewFingerprint(TransferPlanner.View view) {
-        long hash = 1125899906842597L;
-        for (var stack : view.slots()) {
-            hash = hash * 31 + (stack.id() == null ? 0 : stack.id().hashCode());
-            hash = hash * 31 + stack.count();
-        }
-        hash = hash * 31 + (view.cursor().id() == null ? 0 : view.cursor().id().hashCode());
-        hash = hash * 31 + view.cursor().count();
-        return hash;
-    }
-
-    private static int countItem(AbstractContainerMenu menu, int containerSize, String item) {
-        int total = 0;
-        for (int i = 0; i < containerSize && i < menu.slots.size(); i++) {
-            ItemStack stack = menu.slots.get(i).getItem();
-            if (!stack.isEmpty() && item.equals(TransferSupplyReader.itemId(stack))
-                    && TransferSupplyReader.plain(stack)) total += stack.getCount();
-        }
-        return total;
     }
 
     /** Inventory in vanilla menu order: 27 main inventory slots first, then the 9 hotbar slots. */
@@ -842,27 +999,31 @@ public final class TransferAutomation {
     }
 
     private void message(Minecraft client, String text, boolean record) {
-        if (order.size() > 1) text = Ui.text("order.progress", orderIndex + 1, order.size(), text);
         if (record) progress = text;
         client.gui.hud.setOverlayMessage(Component.literal(text), false);
     }
 
+    private long delivered() { return sortedDelivered + trip.delivered(); }
+
     private void fail(Minecraft client, String reason) {
-        String text = tripTaken > 0 ? Ui.text("transfer.failed_carry", reason, delivered, tripTaken)
-                : Ui.text("transfer.failed", reason, delivered);
+        String text = trip.carried() > 0 ? Ui.text("transfer.failed_carry", reason, delivered(), trip.carried())
+                : Ui.text("transfer.failed", reason, delivered());
+        if (run != null) text += Ui.text("transfer.pending_verify");
         finish(client, text, true);
     }
 
+    private void finishCancelled(Minecraft client) {
+        finish(client, Ui.text("transfer.cancelled", delivered()), false);
+    }
+
     private void finish(Minecraft client, String text, boolean error) {
+        observedSortMenu = null;
         var player = client.player;
         if (player != null) {
             if (player.input instanceof ScriptedInput scripted) scripted.release();
             if (player.containerMenu != null && player.containerMenu != player.inventoryMenu) {
                 player.closeContainer();
             }
-        }
-        if (order.size() > 1 && (error || cancelRequested)) {
-            text = Ui.text("order.stopped", itemName, orderIndex, order.size(), text);
         }
         client.gui.hud.setOverlayMessage(Component.literal(text), false);
         System.getLogger("B23-CSA").log(error ? System.Logger.Level.WARNING : System.Logger.Level.INFO,

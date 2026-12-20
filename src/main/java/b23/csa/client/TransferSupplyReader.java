@@ -2,8 +2,12 @@ package b23.csa.client;
 
 import b23.csa.storage.CatalogStore;
 import b23.csa.storage.ChestKey;
+import b23.csa.storage.WarehouseRegion;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
@@ -16,83 +20,120 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 
-/**
- * Reads, on the integrated server thread, how much of one item the bound containers of a warehouse can
- * supply as loose items, and how much room the output chest has.
- */
+/** Reads loose supplies for all outstanding order lines in one integrated-server pass. */
 final class TransferSupplyReader {
-    record SourceSupply(ContainerLookup.Found target, int looseCount) {}
-
-    record Supply(List<SourceSupply> sources, ContainerLookup.Found outputTarget, int outputRoom) {}
+    record SourceSupply(ContainerLookup.Found target, Map<String, Integer> loose) {}
+    record Supply(List<SourceSupply> sources, ContainerLookup.Found outputTarget, WarehouseOrder.OutputRoom outputRoom) {}
+    record SortInventory(List<WarehouseSort.Box> boxes, Map<ChestKey, ContainerLookup.Found> targets, int skipped) {}
+    record SortBinding(String category, CatalogStore.BoundChest binding) {}
 
     private TransferSupplyReader() {}
 
-    static void request(Minecraft client, List<CatalogStore.BoundChest> bindings, String itemId, int maxStack,
-                        String dimension, CatalogStore.BoundChest output, Consumer<Supply> result) {
-        var server = client.getSingleplayerServer();
-        if (server == null || server.isPublished()) {
-            result.accept(null);
-            return;
-        }
-        server.submit(() -> read(server, bindings, itemId, maxStack, dimension, output))
-                .whenComplete((supply, error) -> client.execute(() -> {
-                    if (client.getSingleplayerServer() != server || server.isPublished()) return;
-                    if (error != null) {
-                        System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not read transfer supply", error);
-                        result.accept(null);
-                    } else {
-                        result.accept(supply);
-                    }
-                }));
+    static void request(Minecraft client, List<CatalogStore.BoundChest> bindings, Set<String> items,
+                        String dimension, CatalogStore.BoundChest output, WarehouseRegion region,
+                        ContainerLookup.Found fixedSource, ContainerLookup.Found fixedOutput, Consumer<Supply> result) {
+        readAsync(client, server -> read(server, fixedSource == null
+                                ? WarehouseStockReader.sourceBindings(server, bindings, region, dimension, output) : bindings,
+                        items, dimension, output, fixedSource, fixedOutput), result);
     }
 
-    private static Supply read(IntegratedServer server, List<CatalogStore.BoundChest> bindings, String itemId,
-                               int maxStack, String dimension, CatalogStore.BoundChest output) {
-        ContainerLookup.Found outputTarget = null;
-        int outputRoom = 0;
-        ChestKey outputKey = null;
-        if (output != null && output.key().dimension().equals(dimension)) {
-            var found = resolve(server, output.key(), output.kind());
-            if (found != null) {
-                var containers = containers(found.level(), found.container());
-                if (containers != null) {
-                    outputTarget = found.container();
-                    outputKey = found.container().key();
-                    for (var container : containers) {
-                        for (int i = 0; i < container.getContainerSize(); i++) {
-                            ItemStack stack = container.getItem(i);
-                            String id = stack.isEmpty() ? null : itemId(stack);
-                            if (stack.isEmpty()) outputRoom += maxStack;
-                            else if (itemId.equals(id) && plain(stack)) outputRoom += Math.max(0, maxStack - stack.getCount());
-                        }
-                    }
-                }
-            }
+    private static <T> void readAsync(Minecraft client, java.util.function.Function<IntegratedServer, T> read, Consumer<T> result) {
+        var server = client.getSingleplayerServer();
+        if (server == null || server.isPublished()) { result.accept(null); return; }
+        server.submit(() -> read.apply(server)).whenComplete((snapshot, error) -> client.execute(() -> {
+            if (client.getSingleplayerServer() != server || server.isPublished()) return;
+            if (error != null) {
+                System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not read transfer supply", error);
+                result.accept(null);
+            } else result.accept(snapshot);
+        }));
+    }
+
+    private static Supply read(IntegratedServer server, List<CatalogStore.BoundChest> bindings, Set<String> items,
+                               String dimension, CatalogStore.BoundChest output,
+                               ContainerLookup.Found fixedSource, ContainerLookup.Found fixedOutput) {
+        if (!output.key().dimension().equals(dimension)) return new Supply(List.of(), null, null);
+        var resolved = resolve(server, output.key(), output.kind());
+        if (resolved == null) return new Supply(List.of(), null, null);
+        var outputTarget = resolved.container();
+        if (fixedOutput != null && (!fixedOutput.equals(outputTarget) || !unlockedForSort(resolved))) {
+            return new Supply(List.of(), null, null);
         }
+        var outputRoom = WarehouseStockReader.outputRoom(resolved.level(), outputTarget);
+        if (outputRoom == null) return new Supply(List.of(), null, null);
         var sources = new ArrayList<SourceSupply>();
         var seen = new java.util.HashSet<ChestKey>();
         for (var binding : bindings) {
             if (!binding.key().dimension().equals(dimension)) continue;
             var found = resolve(server, binding.key(), binding.kind());
             if (found == null) continue;
-            var container = found.container();
-            if (!container.kind().transferSource()) continue;
-            if (outputKey != null && outputKey.equals(container.key())) continue;
-            if (!seen.add(container.key())) continue;
-            var containers = containers(found.level(), container);
-            if (containers == null) continue;
-            int loose = 0;
-            for (var blockEntity : containers) {
-                for (int i = 0; i < blockEntity.getContainerSize(); i++) {
-                    ItemStack stack = blockEntity.getItem(i);
-                    if (stack.isEmpty()) continue;
-                    String id = itemId(stack);
-                    if (itemId.equals(id) && plain(stack)) loose += stack.getCount();
-                }
-            }
-            if (loose > 0) sources.add(new SourceSupply(container, loose));
+            var target = found.container();
+            if ((fixedSource != null && (!fixedSource.equals(target) || !unlockedForSort(found))) || !target.kind().transferSource()
+                    || outputTarget.key().equals(target.key()) || !seen.add(target.key())) continue;
+            var loose = loose(found, items);
+            if (!loose.isEmpty()) sources.add(new SourceSupply(target, loose));
         }
         return new Supply(List.copyOf(sources), outputTarget, outputRoom);
+    }
+
+    static void requestSort(Minecraft client, List<SortBinding> bindings, CatalogStore.BoundChest output,
+                            String dimension, Consumer<SortInventory> result) {
+        readAsync(client, server -> readSort(server, bindings, output, dimension), result);
+    }
+
+    private static SortInventory readSort(IntegratedServer server, List<SortBinding> bindings, CatalogStore.BoundChest output,
+                                          String dimension) {
+        var outputFound = output == null ? null : resolve(server, output.key(), "container");
+        var classified = new java.util.LinkedHashMap<ChestKey, SortBinding>();
+        var resolved = new java.util.LinkedHashMap<ChestKey, Resolved>();
+        var conflicts = new java.util.HashSet<ChestKey>();
+        int skipped = 0;
+        for (var entry : bindings) {
+            var binding = entry.binding();
+            if (!binding.key().dimension().equals(dimension) || (output != null && output.key().equals(binding.key()))) continue;
+            var found = resolve(server, binding.key(), binding.kind());
+            if (found == null) { skipped++; continue; }
+            var target = found.container();
+            var key = target.key();
+            if (outputFound != null && outputFound.container().key().equals(key)) continue;
+            var previous = classified.putIfAbsent(key, entry);
+            if (previous != null && !previous.category().equals(entry.category())) conflicts.add(key);
+            resolved.putIfAbsent(key, found);
+        }
+        var boxes = new ArrayList<WarehouseSort.Box>();
+        var targets = new HashMap<ChestKey, ContainerLookup.Found>();
+        for (var entry : resolved.entrySet()) {
+            var found = entry.getValue();
+            var target = found.container();
+            if (!target.kind().transferSource()) continue;
+            if (conflicts.contains(entry.getKey())) { skipped++; continue; }
+            var room = unlockedForSort(found) ? WarehouseStockReader.outputRoom(found.level(), target) : null;
+            if (room == null) skipped++;
+            var key = entry.getKey();
+            boxes.add(new WarehouseSort.Box(key, classified.get(key).category(), room == null ? Map.of() : loose(found, null), room));
+            if (room != null) targets.put(key, target);
+        }
+        return new SortInventory(List.copyOf(boxes), Map.copyOf(targets), skipped);
+    }
+
+    /** Conservative: automatic sorting never opens a locked container, even if a key is held. */
+    private static boolean unlockedForSort(Resolved found) {
+        var halves = containers(found.level(), found.container());
+        return halves != null && halves.stream().noneMatch(part -> part.isLocked());
+    }
+
+    private static Map<String, Integer> loose(Resolved found, Set<String> items) {
+        var containers = containers(found.level(), found.container());
+        if (containers == null) return Map.of();
+        var loose = new HashMap<String, Integer>();
+        for (var container : containers) {
+            for (int i = 0; i < container.getContainerSize(); i++) {
+                var stack = container.getItem(i);
+                String id = itemId(stack);
+                if (id != null && (items == null || items.contains(id)) && plain(stack)) loose.merge(id, stack.getCount(), Integer::sum);
+            }
+        }
+        return Map.copyOf(loose);
     }
 
     private record Resolved(ServerLevel level, ContainerLookup.Found container) {}

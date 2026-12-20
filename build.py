@@ -77,10 +77,14 @@ def main():
                                 ("client.AuditNoticeSettingsTest", "audit"),
                                 ("client.AuditIssuesTest", "audit-issues"),
                                 ("client.WarehouseStockTest", "warehouse-stock"),
+                                ("client.WarehouseScanBoundsTest", "warehouse-scan"),
                                 ("client.WarehouseOrderTest", "warehouse-order"),
                                 ("client.InventoryTallyTest", "inventory-tally"),
                                 ("client.PathPlannerTest", "path-planner"),
-                                ("client.TransferPlannerTest", "transfer-planner")):
+                                ("client.TransferPlannerTest", "transfer-planner"),
+                                ("client.TransferTripTest", "transfer-trip"),
+                                ("client.WarehouseSortTest", "warehouse-sort"),
+                                ("client.TransferClickBatchTest", "transfer-click-batch")):
             run("java", jvm_tmp, "-cp", test_cp, "b23.csa." + test, work / directory)
 
         target = run("javap", "-s", "-classpath", game, "net.minecraft.client.KeyboardHandler",
@@ -122,6 +126,15 @@ def main():
                       "Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;")
         if len(block_use) != 2 or block_use[1].split("\n  public ", 1)[0].count(invocation) != 1:
             raise RuntimeError("Missing or ambiguous 26.3 block use call site")
+        menu_click = listener.split("void handleContainerClick(net.minecraft.network.protocol.game.ServerboundContainerClickPacket);", 1)
+        click_call = ("// Method net/minecraft/world/inventory/AbstractContainerMenu.clicked:"
+                      "(IILnet/minecraft/world/inventory/ContainerInput;Lnet/minecraft/world/entity/player/Player;)V")
+        if len(menu_click) != 2 or menu_click[1].split("\n  public ", 1)[0].count(click_call) != 1:
+            raise RuntimeError("Missing or ambiguous 26.3 container click call site")
+        prediction = run("javap", "-p", "-s", "-classpath", game, "net.minecraft.client.multiplayer.ClientLevel",
+                         capture_output=True, text=True, encoding="utf-8").stdout
+        if not re.search(r"blockStatePredictionHandler;\s+descriptor: Lnet/minecraft/client/multiplayer/prediction/BlockStatePredictionHandler;", prediction):
+            raise RuntimeError("Missing 26.3 prediction handler accessor target")
         candidate = work / output.name
         run("jar", "--create", "--file", candidate, "-C", main_classes, ".", "-C", resources, ".")
         with ZipFile(candidate) as archive:

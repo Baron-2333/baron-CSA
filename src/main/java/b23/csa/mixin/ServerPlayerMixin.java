@@ -17,8 +17,10 @@ abstract class ServerPlayerMixin implements ChestAudit.TrackedMenus {
     @Unique private final AuditMenuTarget<AbstractContainerMenu, ChestAudit.Opened> b23csa$audits = new AuditMenuTarget<>();
 
     @Override public void b23csa$opened(AbstractContainerMenu before, BlockHitResult hit, ServerLevel level) {
-        var after = ((ServerPlayer) (Object) this).containerMenu;
-        b23csa$audits.opened(before, after, ChestAudit.capture(level, after, hit));
+        var player = (ServerPlayer) (Object) this;
+        var after = player.containerMenu;
+        var opened = ChestAudit.capture(level, after, hit);
+        b23csa$audits.opened(before, after, opened);
     }
 
     @Inject(method = "doCloseContainer()V", at = @At("HEAD"), remap = false)
