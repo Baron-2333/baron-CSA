@@ -316,18 +316,17 @@ final class WarehouseScreen extends Screen {
             int cellY = rowsY + cellH * (i / stockGrid.columns());
             boolean compact = stockGrid.compact();
             boolean grouped = !amount.grouped().isEmpty();
-            int center = cellX + cellW / 2;
+            var tile = Layout.stockTile(cellX, cellY, cellW, cellH, !compact, grouped);
             int textWidth = cellW - 6;
             g.fill(cellX + 1, cellY + 1, cellX + cellW - 2, cellY + cellH - 2, 0xFF263646);
-            if (icon != null && !icon.isEmpty()) drawStockIcon(g, icon, center - 6, cellY + 3);
+            if (icon != null && !icon.isEmpty()) drawStockIcon(g, icon, tile.centerX(), tile.iconY());
             if (!compact) {
                 String shortName = font.plainSubstrByWidth(label, textWidth * 4 / 3);
-                drawStockText(g, shortName, center, cellY + 16, textWidth, 0xFFE5ECF2);
+                drawStockText(g, shortName, tile.centerX(), tile.nameY(), textWidth, 0xFFE5ECF2);
             }
-            int quantityY = cellY + (compact ? 16 : 25);
-            if (grouped) drawStockText(g, amount.grouped(), center, quantityY, textWidth, 0xFFA5E5BE);
-            drawStockText(g, amount.total(), center, quantityY + (grouped ? 8 : 4),
-                    textWidth, grouped ? 0xFFB9C9D8 : 0xFFA5E5BE);
+            if (grouped) drawStockText(g, amount.grouped(), tile.centerX(), tile.quantityY(), textWidth, 0xFFA5E5BE);
+            drawStockText(g, amount.total(), tile.centerX(), tile.totalY(), textWidth,
+                    grouped ? 0xFFB9C9D8 : 0xFFA5E5BE);
             if (mouseX >= cellX + 1 && mouseX < cellX + cellW - 2 && mouseY >= cellY + 1 && mouseY < cellY + cellH - 2) {
                 String limit = Ui.text(stackLimit <= 1 ? "dashboard.stock_unstackable" : "dashboard.stock_limit", stackLimit);
                 String summaryCount = grouped ? amount.grouped() + " · " + amount.total() : amount.total();
@@ -336,25 +335,25 @@ final class WarehouseScreen extends Screen {
         }
     }
 
-    private static void drawStockIcon(GuiGraphicsExtractor g, ItemStack icon, int x, int y) {
+    private static void drawStockIcon(GuiGraphicsExtractor g, ItemStack icon, float center, float top) {
         var pose = g.pose();
         pose.pushMatrix();
         try {
-            pose.translate(x, y);
+            pose.translate(center, top);
             pose.scale(0.75f, 0.75f);
-            g.item(icon, 0, 0);
+            g.item(icon, -8, 0);
         } finally {
             pose.popMatrix();
         }
     }
 
-    private void drawStockText(GuiGraphicsExtractor g, String text, int center, int top, int width, int color) {
+    private void drawStockText(GuiGraphicsExtractor g, String text, float center, float top, int width, int color) {
         int measured = font.width(text);
         float scale = Math.min(0.75f, StockQuantity.fitScale(measured, width));
         var pose = g.pose();
         pose.pushMatrix();
         try {
-            pose.translate(center - measured * scale / 2.0f, top + (1.0f - scale) * font.lineHeight / 2.0f);
+            pose.translate(center - measured * scale / 2.0f, top + (8.0f - scale * font.lineHeight) / 2.0f);
             pose.scale(scale, scale);
             g.text(font, text, 0, 0, color);
         } finally {

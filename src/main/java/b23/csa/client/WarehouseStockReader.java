@@ -9,7 +9,6 @@ import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -83,10 +82,7 @@ final class WarehouseStockReader {
 
     private static void count(RandomizableContainerBlockEntity container, Map<String, Integer> counts) {
         for (int i = 0; i < container.getContainerSize(); i++) {
-            var stack = container.getItem(i);
-            if (stack.isEmpty()) continue;
-            var id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-            if (id != null) counts.merge(id.toString(), stack.getCount(), Integer::sum);
+            ContainerItemCounts.add(counts, container.getItem(i));
         }
     }
 }

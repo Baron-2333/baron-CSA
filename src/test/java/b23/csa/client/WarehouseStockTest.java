@@ -55,6 +55,17 @@ public final class WarehouseStockTest {
         check(Layout.stockGrid(900, 130).columns() == 9 && Layout.stockGrid(900, 130).cellWidth() == 52,
                 "Wide screens do not exceed nine columns or stretch the tiles");
         check(Layout.stockGrid(200, 36).rows() == 1, "Short windows retain a compact row");
+        for (int w : new int[] {46, 47, 52}) {
+            for (boolean name : new boolean[] {false, true}) {
+                for (boolean grouped : new boolean[] {false, true}) {
+                    int h = name ? 44 : 34;
+                    var tile = Layout.stockTile(51, 71, w, h, name, grouped);
+                    check(tile.centerX() == (52 + (51 + w - 2)) / 2.0f, "Shared center matches the visible tile");
+                    check(tile.iconY() - 72 == 71 + h - 2 - (tile.totalY() + 8), "Whole icon and text block is vertically centered");
+                    check(tile.totalY() == tile.quantityY() + (grouped ? 8 : 0), "Count lines retain their order");
+                }
+            }
+        }
         check(StockQuantity.lines("en_us", 1023, 64).grouped().equals("15 stacks + 63"),
                 "The whole remainder must survive narrow cells");
         check(StockQuantity.fitScale(76, 72) < 1.0f && StockQuantity.fitScale(76, 72) * 76 <= 71.001f,

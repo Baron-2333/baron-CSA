@@ -9,7 +9,17 @@ final class Layout {
         boolean compact() { return cellHeight == 34; }
     }
 
+    record StockTile(float centerX, float iconY, float nameY, float quantityY, float totalY) {}
+
     private Layout() {}
+
+    static StockTile stockTile(int x, int y, int width, int height, boolean name, boolean grouped) {
+        int contentHeight = 12 + 1 + (name ? 8 : 0) + (grouped ? 16 : 8);
+        float iconY = y + 1 + (height - 3 - contentHeight) / 2.0f;
+        float nameY = iconY + 13;
+        float quantityY = nameY + (name ? 8 : 0);
+        return new StockTile(x + (width - 1) / 2.0f, iconY, nameY, quantityY, quantityY + (grouped ? 8 : 0));
+    }
 
     static Frame frame(int screenWidth, int screenHeight) {
         int margin = Math.max(4, Math.min(14, Math.min(screenWidth, screenHeight) / 18));

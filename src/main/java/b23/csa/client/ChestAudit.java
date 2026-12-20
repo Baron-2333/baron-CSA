@@ -14,7 +14,6 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.server.level.ServerLevel;
@@ -91,10 +90,7 @@ public final class ChestAudit {
         int size = Math.min(slots, menu.slots.size());
         var counts = new LinkedHashMap<String, Integer>();
         for (int i = 0; i < size; i++) {
-            var stack = menu.slots.get(i).getItem();
-            if (stack.isEmpty()) continue;
-            var id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-            if (id != null) counts.merge(id.toString(), stack.getCount(), Integer::sum);
+            ContainerItemCounts.add(counts, menu.slots.get(i).getItem());
         }
         return counts;
     }
