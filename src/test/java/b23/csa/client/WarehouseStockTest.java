@@ -75,6 +75,29 @@ public final class WarehouseStockTest {
             int width = frame.width() - side - 12;
             int footer = frame.top() + frame.height() - 28;
             var ordering = Layout.orderLayout(x, frame.top(), width, footer);
+            var controls = Layout.stockControls(x, frame.top(), ordering.stockWidth());
+            var create = controls.create();
+            var input = controls.input();
+            var output = controls.output();
+            check(create.x() == input.x() && input.x() == output.x() && create.right() == output.right()
+                    && create.height() == input.height() && input.height() == output.height(), "Right controls share both edges and height");
+            check(controls.name().width() >= 32 && controls.name().right() < controls.next().x()
+                    && controls.next().right() < create.x() && controls.previous().right() < controls.name().x(),
+                    "Warehouse selector, name and create controls do not overlap");
+            check(controls.scan().right() < controls.sort().x() && controls.sort().right() < output.x()
+                    && controls.intake().right() < input.x() && output.bottom() < frame.top() + Layout.STOCK_ROWS_Y,
+                    "Action buttons stay separated and above items");
+            var cards = Layout.categoryCards(x, frame.top() + Layout.dashboardFirstRow(frame.height(), true), width, footer);
+            check(cards.columns() >= 2 && cards.pageSize() >= 2, "Management shows multiple categories per row");
+            check(cards.tile(0).right() < cards.tile(1).x() && cards.tile(0).y() == cards.tile(1).y()
+                    && cards.tile(cards.pageSize() - 1).right() == x + width
+                    && cards.tile(cards.pageSize() - 1).bottom() <= footer, "Cards fit across the row and clear the footer");
+            int availableStock = footer - frame.top() - Layout.STOCK_ROWS_Y - 2;
+            check(Layout.INPUT_PORT_Y + Layout.PORT_HEIGHT <= Layout.OUTPUT_PORT_Y
+                    && Layout.OUTPUT_PORT_Y + Layout.PORT_HEIGHT <= Layout.STOCK_ROWS_Y,
+                    "Input lies immediately above the output without touching the stock grid");
+            check(Layout.stockGrid(ordering.stockWidth(), availableStock).rows() > 0,
+                    "Both port rows preserve a visible stock row at height " + height);
             check(ordering.stockWidth() >= 108 && ordering.orderX() + ordering.orderWidth() == x + width,
                     "Compact grids and order column stay within the same frame at " + height);
             check(ordering.lineRows() >= 1 && ordering.firstLineY() + 14 * ordering.lineRows() <= footer - 14,

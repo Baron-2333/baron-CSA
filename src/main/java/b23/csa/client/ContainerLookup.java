@@ -28,6 +28,11 @@ final class ContainerLookup {
 
     private ContainerLookup() {}
 
+    static boolean matchesAny(Found found, java.util.Set<ChestKey> keys) {
+        return keys.contains(found.key()) || found.other() != null && keys.contains(new ChestKey(found.key().dimension(),
+                found.other().getX(), found.other().getY(), found.other().getZ()));
+    }
+
     static Found find(Level level, HitResult hit) {
         if (!(hit instanceof BlockHitResult blockHit) || hit.getType() != HitResult.Type.BLOCK) return null;
         return at(level, blockHit.getBlockPos());

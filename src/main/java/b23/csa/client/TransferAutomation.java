@@ -57,6 +57,15 @@ public final class TransferAutomation {
     private static final int WALK_STUCK = 80;
 
     private static TransferAutomation current;
+    private static volatile IntakeOpen intakeOpen;
+
+    // An unresolved request stays guarded until the server handles it, even after the client times out.
+    private record IntakeOpen(IntegratedServer server, java.util.UUID player, int sequence,
+                              ContainerLookup.Found target) {
+        boolean matches(ServerPlayer who, int request) {
+            return who.level().getServer() == server && who.getUUID().equals(player) && sequence == request;
+        }
+    }
 
     private final IntegratedServer server;
     private final ClientLevel level;
@@ -70,6 +79,16 @@ public final class TransferAutomation {
     private SortJob sortJob;
     private List<TransferSupplyReader.SortBinding> sortBindings;
     private CatalogStore.BoundChest sortOutput;
+    private CatalogStore.BoundChest warehouseInput;
+    private CatalogStore.PortScope ports;
+    private boolean intake;
+    private IntakeBatch intakeBatch;
+    private IntakeBatch.Stop intakeStop;
+    private List<SortJob> intakeRoutes = List.of();
+    private int intakeRouteIndex;
+    private int intakeDeliveryIndex;
+    private IntakeStands intakeStands;
+    private IntakeStands.LandingWait intakeLanding;
     private Map<String, java.util.Set<String>> sortRules;
     private final java.util.Set<SortPair> blockedSortPairs = new java.util.HashSet<>();
 
@@ -150,14 +169,17 @@ public final class TransferAutomation {
             return Ui.text("transfer.invalid");
         }
         CatalogStore.BoundChest output;
+        CatalogStore.PortScope ports;
         try {
             output = catalog.outputChest(region).orElse(null);
+            ports = catalog.portScope(region);
         } catch (IOException failure) {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not read output chest", failure);
             return Ui.text("transfer.unavailable");
         }
         if (output == null || !output.equals(expectedOutput)) return Ui.text("order.set_output");
         current = new TransferAutomation(server, level, catalog, region, bounds);
+        current.ports = ports;
         current.setJob(output, order);
         current.message(client, Ui.text("transfer.batch_start", order.size(), position(output.key())), true);
         return null;
@@ -165,7 +187,8 @@ public final class TransferAutomation {
 
     static String startSort(Minecraft client, CatalogStore catalog, String region, WarehouseRegion bounds,
                             TransferSupplyReader.SortInventory inventory, Map<String, java.util.Set<String>> rules,
-                            List<TransferSupplyReader.SortBinding> bindings, CatalogStore.BoundChest output) {
+                            List<TransferSupplyReader.SortBinding> bindings, CatalogStore.BoundChest output,
+                            CatalogStore.BoundChest input, CatalogStore.PortScope ports, boolean intake) {
         if (current != null) return Ui.text("transfer.busy");
         var server = client.getSingleplayerServer();
         var level = client.level;
@@ -177,17 +200,23 @@ public final class TransferAutomation {
         task.sortRules = Map.copyOf(rules);
         task.sortBindings = List.copyOf(bindings);
         task.sortOutput = output;
+        task.warehouseInput = input;
+        task.ports = ports;
+        task.intake = intake;
         task.planSort(inventory);
-        if (task.sortJobs.isEmpty()) return Ui.text("sort.done", 0, task.sortLeft, task.sortSkipped);
+        if (task.sortJobs.isEmpty()) return task.sortResult(0);
         current = task;
-        task.advanceSort(client);
+        if (intake) task.beginIntake(inventory);
+        else task.advanceSort(client);
         return null;
     }
 
     private void planSort(TransferSupplyReader.SortInventory inventory) {
-        var plan = WarehouseSort.plan(inventory.boxes(), sortRules, TransferAutomation::stackLimit,
-                (from, to) -> !blockedSortPairs.contains(new SortPair(from, to)));
-        sortLeft = plan.left();
+        java.util.function.BiPredicate<ChestKey, ChestKey> eligible =
+                (from, to) -> !blockedSortPairs.contains(new SortPair(from, to));
+        var plan = intake ? WarehouseSort.intake(inventory.intake(), inventory.boxes(), sortRules, TransferAutomation::stackLimit, eligible)
+                : WarehouseSort.plan(inventory.boxes(), sortRules, TransferAutomation::stackLimit, eligible);
+        sortLeft = plan.left() + inventory.retained();
         sortSkipped = inventory.skipped();
         sortJobs.clear();
         for (var move : plan.moves()) {
@@ -195,9 +224,68 @@ public final class TransferAutomation {
         }
     }
 
+    private void beginIntake(TransferSupplyReader.SortInventory inventory) {
+        intakeLanding = new IntakeStands.LandingWait();
+        intakeRoutes = List.copyOf(sortJobs);
+        intakeBatch = new IntakeBatch(intakeRoutes.stream()
+                .map(job -> new WarehouseSort.Move(job.from().key(), job.to().key(), job.items())).toList(),
+                TransferAutomation::stackLimit);
+        trip = intakeBatch.cargo();
+        intakeStop = null;
+        intakeStands = null;
+        intakeDeliveryIndex = 0;
+        output = null;
+        outputTarget = null;
+        account.clear();
+        sourceTargets.clear();
+        unavailableSources.clear();
+        var from = intakeRoutes.getFirst().from();
+        account.put(from.key(), inventory.intake().stock());
+        sourceTargets.put(from.key(), from);
+        resetApproach();
+        enter(State.SELECT);
+    }
+
+    private void advanceIntake(Minecraft client) {
+        intakeStop = intakeBatch.nextStop();
+        if (intakeStop != null) {
+            walkIntakeLeg(client);
+        } else if (trip.carried() != 0) {
+            fail(client, Ui.text("transfer.reason.verify"));
+        } else if (cancelRequested) {
+            finishCancelled(client);
+        } else if (trip.done()) {
+            finish(client, sortResult(delivered()), false);
+        } else {
+            replanIntake();
+        }
+    }
+
+    private void walkIntakeLeg(Minecraft client) {
+        // Visit the proven intermediate stands, even if a partial load has nothing for that box.
+        outputTarget = intakeRoutes.get(intakeDeliveryIndex).to();
+        output = binding(outputTarget);
+        walkToOutput(client);
+    }
+
+    private IntakeStands.WalkLeg intakeWalkLeg() {
+        return intake && state == State.WALK_TO_OUTPUT
+                ? intakeStands.walkLeg(intakeDeliveryIndex, outputTarget.key().equals(intakeStop.target())) : null;
+    }
+
+    private void replanIntake() {
+        sortedDelivered += trip.delivered();
+        trip = new TransferTrip(List.of(), TransferAutomation::stackLimit);
+        intakeStop = null;
+        resetApproach();
+        enter(State.SORT_REPLAN);
+    }
+
     private void rejectSortRoute() {
         // Called before opening the source, when no items from this trip have been picked up.
-        blockedSortPairs.add(new SortPair(sortJob.from().key(), sortJob.to().key()));
+        var rejected = intake ? intakeRoutes.get(intakeRouteIndex) : sortJob;
+        blockedSortPairs.add(new SortPair(rejected.from().key(), rejected.to().key()));
+        if (intake) { replanIntake(); return; }
         sortedDelivered += trip.delivered();
         trip = new TransferTrip(List.of(), TransferAutomation::stackLimit);
         sortJob = null;
@@ -207,12 +295,14 @@ public final class TransferAutomation {
 
     private void tickSortReplan(Minecraft client) {
         if (cancelRequested) { finishCancelled(client); return; }
-        if (stateTicks == 1) TransferSupplyReader.requestSort(client, sortBindings, sortOutput, bounds, inventory -> {
+        if (stateTicks == 1) TransferSupplyReader.requestSort(client, sortBindings, sortOutput, warehouseInput, ports, intake, bounds, inventory -> {
             if (current != this || state != State.SORT_REPLAN) return;
             if (cancelRequested) { finishCancelled(client); return; }
             if (inventory == null) { fail(client, Ui.text("transfer.reason.failed")); return; }
             planSort(inventory);
-            advanceSort(client);
+            if (!intake) advanceSort(client);
+            else if (sortJobs.isEmpty()) finish(client, sortResult(sortedDelivered), false);
+            else beginIntake(inventory);
         });
         if (stateTicks > 120 && current == this) fail(client, Ui.text("transfer.reason.failed"));
     }
@@ -225,16 +315,29 @@ public final class TransferAutomation {
         if (sortJob != null) sortedDelivered += trip.delivered();
         sortJob = sortJobs.poll();
         if (sortJob == null) {
-            finish(client, Ui.text("sort.done", sortedDelivered, sortLeft, sortSkipped), false);
+            finish(client, sortResult(sortedDelivered), false);
             return;
         }
         setJob(binding(sortJob.to()), sortJob.items());
-        message(client, Ui.text("sort.progress", position(sortJob.from().key()), position(sortJob.to().key())), true);
+        message(client, Ui.text(intake ? "input.progress" : "sort.progress", position(sortJob.from().key()), position(sortJob.to().key())), true);
         enter(State.PREPARE);
+    }
+
+    private String sortResult(long delivered) {
+        return Ui.text(intake ? "input.done" : "sort.done", delivered, sortLeft, sortSkipped);
+    }
+
+    /** Server-thread check immediately before vanilla uses the block, independent of a player's key. */
+    public static boolean allowIntakeUse(ServerPlayer player, int sequence, BlockPos pos) {
+        var pending = intakeOpen;
+        return pending == null || !pending.matches(player, sequence)
+                || TransferSupplyReader.isUnlockedIntakeTarget(player.level(), pos, pending.target());
     }
 
     /** Confirms a serialized vanilla interaction, including a refusal that opened no menu. */
     public static void containerUseFinished(ServerPlayer player, int sequence, AbstractContainerMenu menu, ChestAudit.Opened opened) {
+        var pending = intakeOpen;
+        if (pending != null && pending.matches(player, sequence)) intakeOpen = null;
         if (!(player.level().getServer() instanceof IntegratedServer local) || local.isPublished()) return;
         var uuid = player.getUUID();
         int id = menu == null ? -1 : menu.containerId;
@@ -354,7 +457,7 @@ public final class TransferAutomation {
             var from = sortJob == null ? null : sortJob.from();
             var to = sortJob == null ? null : sortJob.to();
             TransferSupplyReader.request(client, from == null ? warehouseChests() : List.of(binding(from)), items,
-                    level.dimension().identifier().toString(), output, bounds, from, to, supply -> {
+                    level.dimension().identifier().toString(), output, bounds, from, to, ports.inputs(), intake, supply -> {
                         if (current != this || state != State.PREPARE) return;
                         onSupply(client, supply);
                     });
@@ -376,11 +479,16 @@ public final class TransferAutomation {
         for (var line : outstanding) {
             long available = totals.getOrDefault(line.item(), 0L);
             if (available < line.count()) {
+                if (intake) { rejectSortRoute(); return; }
                 fail(client, ItemCatalog.displayName(line.item()) + ": " + Ui.text("transfer.reason.supply", line.count(), available));
                 return;
             }
         }
-        if (!supply.outputRoom().fits(outstanding, trip::limit)) { fail(client, Ui.text("order.room")); return; }
+        if (!supply.outputRoom().fits(outstanding, trip::limit)) {
+            if (intake) rejectSortRoute();
+            else fail(client, Ui.text("order.room"));
+            return;
+        }
         outputTarget = supply.outputTarget();
         account.clear();
         sourceTargets.clear();
@@ -393,6 +501,7 @@ public final class TransferAutomation {
     }
 
     private void tickSelect(Minecraft client) {
+        if (intake && trip.carried() > 0) { advanceIntake(client); return; }
         if (cancelRequested) {
             if (trip.carried() > 0) walkToOutput(client);
             else finishCancelled(client);
@@ -464,22 +573,32 @@ public final class TransferAutomation {
         }
         if (client.gui.screen() != null) { fail(client, Ui.text("transfer.reason.interrupted")); return; }
         var player = client.player;
-        if (route == null && !initRoute(player)) {
-            walkFailed(client);
-            return;
-        }
-        if (!failedOpenStands.contains(player.blockPosition())) {
-            var access = route.access(player.getEyePosition());
-            if (access != null) {
-                input.drive(false, false);
-                arrive(client, arrival, access.target().key(), access.hit().getBlockPos());
+        var leg = intakeWalkLeg();
+        boolean reachedStand = leg == null || reached(player, leg.stand(), 0.12);
+        if (leg != null && !leg.requiresContainerAccess()) {
+            if (reachedStand) {
+                intakeDeliveryIndex++;
+                walkIntakeLeg(client);
                 return;
+            }
+        } else {
+            if (route == null && !initRoute(player)) {
+                walkFailed(client);
+                return;
+            }
+            if (reachedStand && !failedOpenStands.contains(player.blockPosition())) {
+                var access = route.access(player.getEyePosition());
+                if (access != null) {
+                    input.drive(false, false);
+                    arrive(client, arrival, access.target().key(), access.hit().getBlockPos());
+                    return;
+                }
             }
         }
         if (path == null) {
             if (pathSearch == null) {
                 if (!player.onGround() && stateTicks < 30) return;
-                pathSearch = buildSearch(player);
+                pathSearch = buildSearch(player, leg);
                 if (pathSearch == null) { walkFailed(client); return; }
             }
             if (!pathSearch.advance(PATH_SLICE)) return;
@@ -506,7 +625,7 @@ public final class TransferAutomation {
             }
         }
         while (pathIndex < path.size() && reached(player, path.get(pathIndex),
-                route != null && pathIndex == path.size() - 1 ? 0.12 : 0.33)) {
+                pathIndex == path.size() - 1 ? 0.12 : 0.33)) {
             pathIndex++;
             resetWalkProgress();
         }
@@ -595,7 +714,11 @@ public final class TransferAutomation {
         authorizedServerMenu = null;
         observedSortMenu = null;
         resetPath();
-        enter(arrival == State.OPEN_SOURCE && sortJob != null ? State.CHECK_SORT_ROUTE : arrival);
+        if (arrival == State.OPEN_SOURCE && (sortJob != null || intake)) {
+            intakeRouteIndex = 0;
+            intakeStands = null;
+            enter(State.CHECK_SORT_ROUTE);
+        } else enter(arrival);
     }
 
     private void tickCheckSortRoute(Minecraft client) {
@@ -605,12 +728,15 @@ public final class TransferAutomation {
             fail(client, Ui.text("transfer.reason.interrupted"));
             return;
         }
-        var source = ContainerRoute.target(level, sortJob.from());
+        if (intake && !intakeReadyToPreflightOrOpen(client)) return;
+        var job = intake ? intakeRoutes.get(intakeRouteIndex) : sortJob;
+        var source = ContainerRoute.target(level, job.from());
         if (source == null || ContainerRoute.hit(level, player, player.getEyePosition(), player.blockInteractionRange(), source) == null) {
             beginSourceWalk();
             return;
         }
-        if (route == null) route = new ContainerRoute(level, player, List.of(sortJob.to()));
+        if (intake) { tickCheckIntakeLeg(player, job); return; }
+        if (route == null) route = new ContainerRoute(level, player, List.of(job.to()));
         if (route.empty()) { rejectSortRoute(); return; }
         if (route.access(player.getEyePosition()) == null) {
             var world = new WorldView(level, blockedEdges);
@@ -628,13 +754,45 @@ public final class TransferAutomation {
         enter(State.OPEN_SOURCE);
     }
 
+    private void tickCheckIntakeLeg(LocalPlayer player, SortJob job) {
+        var world = new WorldView(level, blockedEdges);
+        var sourceStand = startNode(player, world);
+        if (sourceStand == null) { rejectSortRoute(); return; }
+        if (intakeStands != null && !sourceStand.equals(intakeStands.input())) {
+            intakeStands = null;
+            intakeRouteIndex = 0;
+            resetPath();
+            return;
+        }
+        if (intakeStands == null) intakeStands = new IntakeStands(sourceStand);
+        if (route == null) route = new ContainerRoute(level, player, List.of(job.to()));
+        if (route.empty()) { rejectSortRoute(); return; }
+        if (pathSearch == null) {
+            var goals = route;
+            pathSearch = new PathPlanner.Search(world, intakeStands.nextStart(),
+                    n -> goals.access(nodeEye(player, n, world)) != null, goals::estimate, PATH_BUDGET);
+        }
+        if (!pathSearch.advance(PATH_SLICE)) return;
+        var leg = pathSearch.result();
+        if (leg == null) { rejectSortRoute(); return; }
+        intakeStands.accept(leg);
+        resetPath();
+        if (++intakeRouteIndex >= intakeRoutes.size()) enter(State.OPEN_SOURCE);
+    }
+
     private PathPlanner.Node sortRouteStart;
 
-    private PathPlanner.Search buildSearch(LocalPlayer player) {
+    private PathPlanner.Search buildSearch(LocalPlayer player, IntakeStands.WalkLeg leg) {
         var world = new WorldView(level, blockedEdges);
         var start = startNode(player, world);
         if (start == null) return null;
         var goals = route;
+        if (leg != null) {
+            var stand = leg.stand();
+            return new PathPlanner.Search(world, start,
+                    leg.goal(n -> goals.access(nodeEye(player, n, world)) != null),
+                    n -> 10 * Math.max(Math.abs(stand.x() - n.x()), Math.abs(stand.z() - n.z())), PATH_BUDGET);
+        }
         return new PathPlanner.Search(world, start,
                 n -> !failedOpenStands.contains(BlockPos.containing(n.x() + 0.5, world.surface(n.x(), n.y2(), n.z()) + 1.0e-4,
                         n.z() + 0.5)) && goals.access(nodeEye(player, n, world)) != null,
@@ -675,6 +833,12 @@ public final class TransferAutomation {
 
     // ------------------------------------------------------------------ opening menus
 
+    private boolean intakeReadyToPreflightOrOpen(Minecraft client) {
+        var landing = intakeLanding.check(client.player.onGround());
+        if (landing == IntakeStands.Landing.TIMED_OUT) fail(client, Ui.text("transfer.reason.intake_land"));
+        return landing == IntakeStands.Landing.READY;
+    }
+
     private void tickOpen(Minecraft client, State afterOpen) {
         var player = client.player;
         var menu = player.containerMenu;
@@ -685,7 +849,15 @@ public final class TransferAutomation {
                 return;
             }
             if (stopTaking) { enter(State.SELECT); return; }
-            var target = ContainerRoute.target(level, expectedOpenTarget());
+            if (intake && state == State.OPEN_SOURCE) {
+                if (!intakeReadyToPreflightOrOpen(client)) return;
+                if (intakeStands == null || !intakeStands.input().equals(startNode(player, new WorldView(level, blockedEdges)))) {
+                    beginSourceWalk();
+                    return;
+                }
+            }
+            var expected = expectedOpenTarget();
+            var target = ContainerRoute.target(level, expected);
             var hit = target == null ? null : ContainerRoute.hit(level, player, player.getEyePosition(),
                     player.blockInteractionRange(), target);
             if (hit == null) { openFailed(client); return; }
@@ -693,10 +865,26 @@ public final class TransferAutomation {
             face(player, hit.getLocation());
             var prediction = ((ClientLevelPredictionAccessor) (Object) level).b23csa$prediction();
             int before = prediction.currentSequence();
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+            IntakeOpen pending = null;
+            if (intake) {
+                var previous = intakeOpen;
+                if (previous != null && previous.server() == server) {
+                    fail(client, Ui.text("transfer.reason.open", position(openPos)));
+                    return;
+                }
+                pending = new IntakeOpen(server, player.getUUID(), before + 1, expected);
+                intakeOpen = pending;
+            }
+            try {
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+            } finally {
+                if (pending != null && prediction.currentSequence() == before && intakeOpen == pending) intakeOpen = null;
+            }
             int sent = prediction.currentSequence();
             if (sent == before) { openFailed(client); return; }
             openSequence = sent;
+            // Landing and other pre-send checks must not consume the receipt timeout.
+            stateTicks = 0;
             return;
         }
         if (receipt != null) {
@@ -718,7 +906,7 @@ public final class TransferAutomation {
                     if (--menuWait > 0) return;
                     authorizedMenu = menu;
                     authorizedServerMenu = receipt.serverMenu();
-                    if (sortJob != null) observedSortMenu = authorizedServerMenu;
+                    if (sortJob != null || intake) observedSortMenu = authorizedServerMenu;
                     onMenuOpened(client, menu, containerSize(menu), afterOpen);
                     return;
                 }
@@ -739,7 +927,7 @@ public final class TransferAutomation {
                 case OPEN_OUTPUT -> State.WALK_TO_OUTPUT;
                 default -> null;
             };
-            if (retry != null && openRepaths < 2 && ContainerRoute.target(level, expectedOpenTarget()) != null) {
+            if (retry != null && !(intake && state == State.OPEN_OUTPUT) && openRepaths < 2 && ContainerRoute.target(level, expectedOpenTarget()) != null) {
                 openRepaths++;
                 failedOpenStands.add(client.player.blockPosition());
                 resetPath();
@@ -765,7 +953,7 @@ public final class TransferAutomation {
     private boolean fitsOutput(TransferPlanner.View view) {
         int empty = 0;
         var partial = new HashMap<String, Long>();
-        var cargo = trip.cargo();
+        var cargo = intake ? intakeStop.remaining() : trip.cargo();
         var items = cargo.stream().map(WarehouseOrder.Line::item).collect(java.util.stream.Collectors.toUnmodifiableSet());
         for (var stack : view.slots().subList(0, view.containerSize())) {
             if (stack.empty()) empty++;
@@ -779,6 +967,10 @@ public final class TransferAutomation {
         if (stateTicks == 1 && player.containerMenu != player.inventoryMenu) player.closeContainer();
         if (player.containerMenu == player.inventoryMenu && client.gui.screen() == null) {
             if (closeNext == AfterClose.SELECT) enter(State.SELECT);
+            else if (intake) {
+                intakeDeliveryIndex++;
+                advanceIntake(client);
+            }
             else if (cancelRequested) finishCancelled(client);
             else if (trip.done() && sortJob != null) advanceSort(client);
             else if (trip.done()) finish(client, Ui.text("order.done", orderSize, position(output.key())), false);
@@ -835,7 +1027,11 @@ public final class TransferAutomation {
     }
 
     private WarehouseOrder.Line chooseLine(TransferPlanner.View view, boolean take) {
-        if (!take) return trip.nextUnload();
+        if (!take) {
+            if (!intake) return trip.nextUnload();
+            var lines = intakeStop.remaining();
+            return lines.isEmpty() ? null : lines.getFirst();
+        }
         if (cancelRequested) return null;
         var supply = new HashMap<String, Integer>();
         for (var stack : view.slots().subList(0, view.containerSize())) {
@@ -876,7 +1072,7 @@ public final class TransferAutomation {
                 boolean feasible = take ? TransferPlanner.canTake(view, line.item(), line.count(), limit)
                         : TransferPlanner.canPut(view, line.item(), line.count(), limit);
                 if (!view.cursor().empty() || !feasible) { fail(client, Ui.text("transfer.reason.verify")); return; }
-                run = new ClickRun(menu, line, take, view, sortJob != null);
+                run = new ClickRun(menu, line, take, view, sortJob != null || intake);
             }
             if (!run.consistent(view)) { fail(client, Ui.text("transfer.reason.verify")); return; }
             String item = run.line.item();
@@ -923,7 +1119,9 @@ public final class TransferAutomation {
     private void confirmMove(boolean take, String item, int moved) {
         if (moved > 0) {
             var confirmed = new WarehouseOrder.Line(item, moved);
-            if (take) trip.loaded(confirmed); else trip.unloaded(confirmed);
+            if (take) trip.loaded(confirmed);
+            else if (intake) intakeStop.unload(confirmed);
+            else trip.unloaded(confirmed);
         }
         run = null;
     }

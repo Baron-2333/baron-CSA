@@ -74,6 +74,47 @@ public final class WarehouseSortTest {
                 rules, id -> 64);
         check(oneLine.moves().equals(List.of(new WarehouseSort.Move(mixed, a, List.of(new WarehouseOrder.Line("stone", 17)))))
                         && oneLine.left() == 0, "A merge plus a new stack is one order line per item and box pair");
+        var inputKey = new ChestKey(dim, 8, 64, 0);
+        var intake = new WarehouseSort.Box(inputKey, null, Map.of("oak", 15, "unknown", 7, "other", 8), emptySlot);
+        var inputPlan = WarehouseSort.intake(intake, List.of(wood, dump), rules, id -> 64, (from, to) -> true);
+        check(inputPlan.moves().equals(List.of(new WarehouseSort.Move(inputKey, a, List.of(new WarehouseOrder.Line("oak", 15))),
+                new WarehouseSort.Move(inputKey, mixed, List.of(new WarehouseOrder.Line("unknown", 4))))),
+                "Intake uses only the input as a source and never sweeps errors from its destinations");
+        check(inputPlan.left() == 11, "Ambiguous items and junk that does not fit remain in the input");
+        check(WarehouseSort.intake(intake, List.of(intake), rules, id -> 64, (from, to) -> true).moves().isEmpty(),
+                "An input alias cannot be used as a destination");
+        var firstTrip = new IntakeBatch(inputPlan.moves(), id -> 64);
+        var carry = firstTrip.cargo();
+        var emptyInventory = List.of(TransferPlanner.Stack.EMPTY, TransferPlanner.Stack.EMPTY);
+        var sourceStock = Map.of("oak", 15, "unknown", 7, "other", 8);
+        carry.loaded(carry.nextLoad(emptyInventory, sourceStock));
+        carry.loaded(carry.nextLoad(List.of(new TransferPlanner.Stack("oak", 15), TransferPlanner.Stack.EMPTY), sourceStock));
+        check(carry.nextLoad(emptyInventory, sourceStock) == null && carry.carried() == 19,
+                "One opening collects the whole routable batch across destinations, not unfittable or ambiguous cargo");
+        var firstStop = firstTrip.nextStop();
+        check(firstStop.target().equals(a) && firstStop.remaining().equals(List.of(new WarehouseOrder.Line("oak", 15))),
+                "First delivery uses only its own item allocation");
+        firstStop.unload(firstStop.remaining().getFirst());
+        var secondStop = firstTrip.nextStop();
+        check(secondStop.target().equals(mixed) && secondStop.remaining().equals(List.of(new WarehouseOrder.Line("unknown", 4))),
+                "Second delivery uses the same source visit");
+        secondStop.unload(secondStop.remaining().getFirst());
+        check(firstTrip.nextStop() == null && carry.done(), "Do not reopen an empty input after a complete tour");
+        var split = new IntakeBatch(List.of(
+                new WarehouseSort.Move(inputKey, a, List.of(new WarehouseOrder.Line("oak", 30))),
+                new WarehouseSort.Move(inputKey, b, List.of(new WarehouseOrder.Line("oak", 60)))), id -> 64);
+        var limited = split.cargo();
+        limited.loaded(limited.nextLoad(List.of(TransferPlanner.Stack.EMPTY), Map.of("oak", 90)));
+        var s1 = split.nextStop();
+        check(s1.remaining().getFirst().count() == 30, "First destination takes exactly its quota");
+        s1.unload(s1.remaining().getFirst());
+        var s2 = split.nextStop();
+        check(s2.remaining().getFirst().count() == 34, "Second destination receives only the amount loaded, not its full quota");
+        s2.unload(new WarehouseOrder.Line("oak", 4));
+        check(s2.remaining().getFirst().count() == 30, "Partial confirmations debit cargo and destination quota");
+        s2.unload(s2.remaining().getFirst());
+        check(split.nextStop() == null && limited.carried() == 0 && limited.outstanding().getFirst().count() == 26,
+                "A capacity-limited trip leaves the uncollected remainder for a later source visit");
         System.out.println("PASS: mixed/classified sorting, ambiguous ownership and reserved destination slots");
     }
     private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }

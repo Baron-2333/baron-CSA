@@ -48,7 +48,7 @@ final class AuditIssuesScreen extends Screen {
     }
 
     private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(Button.builder(Ui.tr(key), ignored -> {
+        return addRenderableWidget(MenuTheme.button(Ui.tr(key), ignored -> {
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
         }).bounds(x, y, w, 20).build());
@@ -94,22 +94,22 @@ final class AuditIssuesScreen extends Screen {
     }
 
     @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 12, top, left + inner + 12, footer + 26, 0xEE18212B);
-        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
-        graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
+        MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
+        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
         if (selected == null) {
-            line(graphics, Ui.text("audit.issue_count", issues.size()), left, top + 32, inner - 114, 0xFFB9C9D8);
-            if (issues.isEmpty()) line(graphics, Ui.text("audit.issues_empty"), left, firstY + 10, inner, 0xFFB9C9D8);
+            line(graphics, Ui.text("audit.issue_count", issues.size()), left, top + 32, inner - 114, MenuTheme.MUTED);
+            if (issues.isEmpty()) line(graphics, Ui.text("audit.issues_empty"), left, firstY + 10, inner, MenuTheme.MUTED);
         } else {
-            line(graphics, position(selected), left, top + 26, inner, 0xFFFFBBBB);
-            line(graphics, Ui.text("audit.wrong_items"), left, top + 40, inner, 0xFFB9C9D8);
+            line(graphics, position(selected), left, top + 26, inner, MenuTheme.ERROR);
+            line(graphics, Ui.text("audit.wrong_items"), left, top + 40, inner, MenuTheme.MUTED);
         }
         int start = page * rows;
         for (int i = 0; i < rows && start + i < entryCount(); i++) {
             int y = firstY + i * ROW_HEIGHT;
             boolean hover = mouseX >= left && mouseX < left + inner && mouseY >= y && mouseY < y + ROW_HEIGHT - 2;
-            int color = hover && selected == null ? 0xFF3D3541 : (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D;
-            graphics.fill(left, y, left + inner, y + ROW_HEIGHT - 2, color);
+            boolean highlighted = hover && selected == null;
+            MenuTheme.slot(graphics, left, y, left + inner, y + ROW_HEIGHT - 2,
+                    highlighted ? MenuTheme.SELECTED : (i & 1) == 0 ? MenuTheme.SLOT : MenuTheme.SIDEBAR, highlighted);
             String label;
             if (selected == null) {
                 label = position(issues.get(start + i));
@@ -117,7 +117,7 @@ final class AuditIssuesScreen extends Screen {
                 var item = items.get(start + i);
                 label = "×" + item.getValue() + "  " + ItemCatalog.displayName(item.getKey());
             }
-            line(graphics, label, left + 6, y + 6, inner - 12, 0xFFE5ECF2);
+            line(graphics, label, left + 6, y + 6, inner - 12, MenuTheme.TEXT);
             if (hover) graphics.setTooltipForNextFrame(Component.literal(label), mouseX, mouseY);
         }
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);

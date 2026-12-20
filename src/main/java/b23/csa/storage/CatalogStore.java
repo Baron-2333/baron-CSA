@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Per-region item categories and their item lists, stored in one world's save directory. */
@@ -34,11 +36,13 @@ public final class CatalogStore {
     private final Path file;
     private final Path chestFile;
     private final Path outputFile;
+    private final Path inputFile;
 
     public CatalogStore(Path worldDirectory) {
         file = worldDirectory.resolve("b23-csa/catalog.properties");
         chestFile = worldDirectory.resolve("b23-csa/category-chests.properties");
         outputFile = worldDirectory.resolve("b23-csa/output-chest.properties");
+        inputFile = worldDirectory.resolve("b23-csa/input-chest.properties");
     }
 
     public static boolean validName(String input) {
@@ -130,6 +134,7 @@ public final class CatalogStore {
         var requested = List.copyOf(requestedByKey.values());
         var removal = new java.util.HashSet<ChestKey>(requestedByKey.keySet());
         removal.addAll(aliases);
+        if (intersects(removal, keys(readPorts(inputFile)))) throw new IllegalArgumentException("Input chest already in use");
         var entries = readChests();
         List<BoundChest> currentTarget = entries.getOrDefault(target, List.of());
         int added = 0;
@@ -188,23 +193,78 @@ public final class CatalogStore {
         return true;
     }
 
-    /** The container that collected items are delivered to for this warehouse, if one is chosen. */
     public Optional<BoundChest> outputChest(String region) throws IOException {
-        String name = checkedName(region, "Region");
-        return Optional.ofNullable(readOutputChest().get(name));
+        return port(region, outputFile);
     }
 
-    /** Stores the output container of a warehouse. A shulker box or unknown kind is rejected. */
+    public Optional<BoundChest> inputChest(String region) throws IOException {
+        return port(region, inputFile);
+    }
+
+    public record PortScope(Set<ChestKey> inputs, Set<ChestKey> foreignInputs, Set<ChestKey> outputs, Set<ChestKey> classified) {
+        public Set<ChestKey> mixedStorageReserved() {
+            var reserved = new HashSet<>(inputs);
+            reserved.addAll(outputs);
+            reserved.addAll(classified);
+            return Set.copyOf(reserved);
+        }
+    }
+
+    public PortScope portScope(String region) throws IOException {
+        String name = checkedName(region, "Region");
+        var inputs = readPorts(inputFile);
+        var foreign = new HashSet<ChestKey>();
+        inputs.forEach((warehouse, chest) -> { if (!warehouse.equals(name)) foreign.add(chest.key()); });
+        var classified = new HashSet<ChestKey>();
+        readChests().values().forEach(boxes -> boxes.forEach(box -> classified.add(box.key())));
+        return new PortScope(keys(inputs), Set.copyOf(foreign), keys(readPorts(outputFile)), Set.copyOf(classified));
+    }
+
+    private static Set<ChestKey> keys(Map<String, BoundChest> ports) {
+        var keys = new HashSet<ChestKey>();
+        ports.values().forEach(box -> keys.add(box.key()));
+        return Set.copyOf(keys);
+    }
+
+    private Optional<BoundChest> port(String region, Path file) throws IOException {
+        return Optional.ofNullable(readPorts(file).get(checkedName(region, "Region")));
+    }
+
     public void setOutputChest(String region, BoundChest chest) throws IOException {
+        setOutputChest(region, chest, List.of());
+    }
+
+    public void setOutputChest(String region, BoundChest chest, Collection<ChestKey> aliases) throws IOException {
+        setPort(region, chest, aliases, outputFile, false);
+    }
+
+    public void setInputChest(String region, BoundChest chest) throws IOException {
+        setInputChest(region, chest, List.of());
+    }
+
+    public void setInputChest(String region, BoundChest chest, Collection<ChestKey> aliases) throws IOException {
+        setPort(region, chest, aliases, inputFile, true);
+    }
+
+    private void setPort(String region, BoundChest chest, Collection<ChestKey> aliases, Path file, boolean input) throws IOException {
         String name = checkedName(region, "Region");
         Objects.requireNonNull(chest, "chest");
         Objects.requireNonNull(chest.key(), "chest key");
-        if (!OUTPUT_KINDS.contains(chest.kind())) {
-            throw new IllegalArgumentException("Invalid output chest kind: " + chest.kind());
+        if (!OUTPUT_KINDS.contains(chest.kind())) throw new IllegalArgumentException("Invalid port chest kind: " + chest.kind());
+        var candidate = new HashSet<>(aliases);
+        candidate.add(chest.key());
+        var scope = portScope(name);
+        if (input ? intersects(candidate, scope.foreignInputs()) || intersects(candidate, scope.outputs())
+                || intersects(candidate, scope.classified()) : intersects(candidate, scope.inputs())) {
+            throw new IllegalArgumentException("Port chest already in use");
         }
-        var entries = readOutputChest();
+        var entries = readPorts(file);
         entries.put(name, chest);
-        writeOutputChest(entries);
+        writePorts(entries, file);
+    }
+
+    private static boolean intersects(Set<ChestKey> a, Set<ChestKey> b) {
+        return a.stream().anyMatch(b::contains);
     }
 
     /** Removes every category item list and chest binding that belongs to the region. */
@@ -221,18 +281,20 @@ public final class CatalogStore {
             writeChests(chests);
             changed = true;
         }
-        var outputs = readOutputChest();
-        if (outputs.remove(name) != null) {
-            writeOutputChest(outputs);
-            changed = true;
+        for (var port : List.of(outputFile, inputFile)) {
+            var entries = readPorts(port);
+            if (entries.remove(name) != null) {
+                writePorts(entries, port);
+                changed = true;
+            }
         }
         return changed;
     }
 
-    private Map<String, BoundChest> readOutputChest() throws IOException {
+    private Map<String, BoundChest> readPorts(Path file) throws IOException {
         var values = new Properties();
         var entries = new LinkedHashMap<String, BoundChest>();
-        try (var reader = Files.newBufferedReader(outputFile, StandardCharsets.UTF_8)) {
+        try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             values.load(reader);
             for (String rawKey : values.stringPropertyNames()) {
                 String region = checkedName(URLDecoder.decode(rawKey, StandardCharsets.UTF_8), "Region");
@@ -240,7 +302,7 @@ public final class CatalogStore {
                 if (raw.isEmpty()) continue;
                 String[] fields = raw.split(",", -1);
                 if (fields.length != 5 || !OUTPUT_KINDS.contains(fields[4])) {
-                    throw new IllegalArgumentException("Invalid output chest entry");
+                    throw new IllegalArgumentException("Invalid warehouse port entry");
                 }
                 String key = String.join(",", fields[0], fields[1], fields[2], fields[3]);
                 entries.put(region, new BoundChest(ChestKey.decode(key), fields[4]));
@@ -248,18 +310,18 @@ public final class CatalogStore {
         } catch (NoSuchFileException missing) {
             return entries;
         } catch (IllegalArgumentException broken) {
-            throw new IOException("Invalid output chest file", broken);
+            throw new IOException("Invalid warehouse port file", broken);
         }
         return entries;
     }
 
-    private void writeOutputChest(Map<String, BoundChest> entries) throws IOException {
+    private void writePorts(Map<String, BoundChest> entries, Path file) throws IOException {
         var values = new Properties();
         for (var entry : entries.entrySet()) {
             values.setProperty(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8),
                     entry.getValue().key().encode() + "," + entry.getValue().kind());
         }
-        store(values, "B23-CSA warehouse output chests", outputFile, "output-chest-");
+        store(values, "B23-CSA warehouse ports", file, "warehouse-port-");
     }
 
     private Key key(String region, String category) {

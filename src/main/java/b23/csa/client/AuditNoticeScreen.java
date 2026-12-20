@@ -4,8 +4,6 @@ import com.mojang.blaze3d.platform.InputConstants;
 import java.io.IOException;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 
@@ -30,7 +28,7 @@ final class AuditNoticeScreen extends Screen {
         panelX = (width - panelW) / 2;
         panelY = Math.max(4, (height - 122) / 2);
         int left = panelX + 8, inner = panelW - 16;
-        var input = new EditBox(font, left, panelY + 27, inner, 20, Ui.tr("audit.template"));
+        var input = MenuTheme.editBox(font, left, panelY + 27, inner, 20, Ui.tr("audit.template"));
         input.setMaxLength(AuditNoticeSettings.MAX_TEMPLATE_LENGTH);
         input.setHint(Ui.tr("audit.template"));
         input.setValue(template);
@@ -53,7 +51,7 @@ final class AuditNoticeScreen extends Screen {
     }
 
     private void button(String key, int x, int y, int w, Runnable click) {
-        addRenderableWidget(Button.builder(Ui.tr(key), ignored -> {
+        addRenderableWidget(MenuTheme.button(Ui.tr(key), ignored -> {
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
         }).bounds(x, y, w, 20).build());
@@ -84,13 +82,12 @@ final class AuditNoticeScreen extends Screen {
     }
 
     @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(0, 0, width, height, 0x88101821);
-        graphics.fill(panelX, panelY, panelX + panelW, panelY + 122, 0xF018212B);
-        graphics.fill(panelX, panelY, panelX + panelW, panelY + 2, 0xFF62BF94);
-        graphics.centeredText(font, title, width / 2, panelY + 10, 0xFFFFFFFF);
+        graphics.fill(0, 0, width, height, 0x88000000 | (MenuTheme.BACKGROUND & 0xFFFFFF));
+        MenuTheme.panel(graphics, panelX, panelY, panelX + panelW, panelY + 122);
+        graphics.centeredText(font, title, width / 2, panelY + 10, MenuTheme.TEXT);
         String hint = Ui.text(errorKey == null ? "audit.template_hint" : errorKey);
         graphics.text(font, font.plainSubstrByWidth(hint, panelW - 16), panelX + 8, panelY + 51,
-                errorKey == null ? 0xFFB9C9D8 : 0xFFFF7777);
+                errorKey == null ? MenuTheme.MUTED : MenuTheme.ERROR);
         super.extractRenderState(graphics, mouseX, mouseY, partialTick);
     }
 
@@ -103,9 +100,13 @@ final class AuditNoticeScreen extends Screen {
         }
 
         @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-            graphics.fill(0, 0, width, height, 0x4D101821);
+            graphics.fill(0, 0, width, height, 0x4D000000 | (MenuTheme.BACKGROUND & 0xFFFFFF));
             int promptY = mouseY < height / 2 ? height - 19 : 6;
-            graphics.centeredText(font, title, width / 2, promptY, 0xFFFFFFFF);
+            String prompt = font.plainSubstrByWidth(title.getString(), Math.max(0, width - 32));
+            int plaqueW = font.width(prompt) + 24;
+            int plaqueX = (width - plaqueW) / 2;
+            MenuTheme.panel(graphics, plaqueX, promptY - 4, plaqueX + plaqueW, promptY + 13);
+            graphics.centeredText(font, prompt, width / 2, promptY, MenuTheme.TEXT);
             var preview = at(mouseX, mouseY);
             AuditNoticeHud.draw(graphics, font, preview, preview.message("(-12, 64, 300)"));
         }

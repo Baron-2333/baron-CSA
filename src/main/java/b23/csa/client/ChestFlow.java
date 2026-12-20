@@ -86,6 +86,9 @@ public final class ChestFlow {
         int added;
         try {
             added = session.catalog().addChests(session.region(), session.category(), List.of(chest), aliases);
+        } catch (IllegalArgumentException conflict) {
+            show(client, Ui.tr("input.conflict"), 35);
+            return;
         } catch (IOException failure) {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not save category chest", failure);
             show(client, Ui.tr("chest.write_error"), 35);

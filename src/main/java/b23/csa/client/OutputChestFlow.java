@@ -16,7 +16,7 @@ import net.minecraft.world.phys.AABB;
 /** Aim-and-click selection of the one container a warehouse delivers collected items to. */
 public final class OutputChestFlow {
     private record Session(IntegratedServer server, ClientLevel level, CatalogStore catalog, String region,
-                           Runnable backTo, ChestKey current) {
+                           Runnable backTo, ChestKey current, boolean input, String dimension) {
         boolean valid(Minecraft client) {
             return client.getSingleplayerServer() == server && !server.isPublished()
                     && client.level == level && client.player != null;
@@ -28,17 +28,25 @@ public final class OutputChestFlow {
     private OutputChestFlow() {}
 
     static void begin(Minecraft client, CatalogStore catalog, String region, Runnable backTo) {
+        begin(client, catalog, region, backTo, false, null);
+    }
+
+    static void beginInput(Minecraft client, CatalogStore catalog, String region, String dimension, Runnable backTo) {
+        begin(client, catalog, region, backTo, true, dimension);
+    }
+
+    private static void begin(Minecraft client, CatalogStore catalog, String region, Runnable backTo, boolean input, String dimension) {
         var server = client.getSingleplayerServer();
         var level = client.level;
         if (server == null || server.isPublished() || level == null || client.player == null) return;
         ChestKey current = null;
         try {
-            current = catalog.outputChest(region).map(CatalogStore.BoundChest::key).orElse(null);
+            current = (input ? catalog.inputChest(region) : catalog.outputChest(region)).map(CatalogStore.BoundChest::key).orElse(null);
         } catch (IOException failure) {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not read output chest", failure);
         }
         client.gui.setScreen(null);
-        active = new Session(server, level, catalog, region, backTo, current);
+        active = new Session(server, level, catalog, region, backTo, current, input, dimension);
         refresh = 0;
         showAim(client, active);
     }
@@ -55,7 +63,7 @@ public final class OutputChestFlow {
         }
         if (escape) {
             active = null;
-            client.gui.hud.setOverlayMessage(Ui.tr("output.cancelled"), false);
+            client.gui.hud.setOverlayMessage(Ui.tr(key(session, "cancelled")), false);
             if (session.backTo() != null) session.backTo().run();
         } else {
             pick(client, session);
@@ -79,23 +87,33 @@ public final class OutputChestFlow {
     private static void pick(Minecraft client, Session session) {
         var found = ContainerLookup.find(session.level(), client.hitResult);
         if (found == null) {
-            show(client, Ui.tr("output.no_chest"), 35);
+            show(client, Ui.tr(key(session, "no_chest")), 35);
             return;
         }
         if (found.kind() == ContainerLookup.Kind.SHULKER_BOX) {
-            show(client, Ui.tr("output.shulker"), 35);
+            show(client, Ui.tr(key(session, "shulker")), 35);
             return;
         }
         try {
-            session.catalog().setOutputChest(session.region(),
-                    new CatalogStore.BoundChest(found.key(), found.kind().id()));
+            var second = found.other() == null ? null : ContainerLookup.key(session.level(), found.other());
+            var aliases = second == null ? java.util.List.<ChestKey>of() : java.util.List.of(second);
+            if (session.input() && !found.key().dimension().equals(session.dimension())) {
+                show(client, Ui.tr("input.dimension"), 35);
+                return;
+            }
+            var binding = new CatalogStore.BoundChest(found.key(), found.kind().id());
+            if (session.input()) session.catalog().setInputChest(session.region(), binding, aliases);
+            else session.catalog().setOutputChest(session.region(), binding, aliases);
+        } catch (IllegalArgumentException conflict) {
+            show(client, Ui.tr("input.conflict"), 35);
+            return;
         } catch (IOException failure) {
-            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not save output chest", failure);
-            show(client, Ui.tr("output.write_error"), 35);
+            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not save warehouse port", failure);
+            show(client, Ui.tr(key(session, "write_error")), 35);
             return;
         }
         active = null;
-        client.gui.hud.setOverlayMessage(Ui.tr("output.saved", ChestFlow.kindLabel(found.kind()),
+        client.gui.hud.setOverlayMessage(Ui.tr(key(session, "saved"), ChestFlow.kindLabel(found.kind()),
                 position(found.key())), false);
         if (session.backTo() != null) session.backTo().run();
     }
@@ -139,20 +157,24 @@ public final class OutputChestFlow {
     private static void showAim(Minecraft client, Session session) {
         var found = ContainerLookup.find(session.level(), client.hitResult);
         if (found == null) {
-            client.gui.hud.setOverlayMessage(Ui.tr("output.hint"), false);
+            client.gui.hud.setOverlayMessage(Ui.tr(key(session, "hint")), false);
             return;
         }
         if (found.kind() == ContainerLookup.Kind.SHULKER_BOX) {
-            client.gui.hud.setOverlayMessage(Ui.tr("output.shulker"), false);
+            client.gui.hud.setOverlayMessage(Ui.tr(key(session, "shulker")), false);
             return;
         }
-        String key = found.key().equals(session.current()) ? "output.same" : "output.aim";
+        String key = key(session, found.key().equals(session.current()) ? "same" : "aim");
         client.gui.hud.setOverlayMessage(Ui.tr(key, ChestFlow.kindLabel(found.kind()), position(found.key())), false);
     }
 
     private static void show(Minecraft client, Component text, int holdTicks) {
         refresh = holdTicks;
         client.gui.hud.setOverlayMessage(text, false);
+    }
+
+    private static String key(Session session, String suffix) {
+        return (session.input() ? "input." : "output.") + suffix;
     }
 
     static String position(ChestKey chest) {

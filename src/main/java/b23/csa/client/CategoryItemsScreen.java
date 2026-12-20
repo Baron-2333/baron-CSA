@@ -34,7 +34,7 @@ final class CategoryItemsScreen extends Screen {
         this.valid = valid;
         this.back = back;
         this.status = status;
-        this.statusColor = statusColor;
+        this.statusColor = MenuTheme.statusColor(statusColor);
         reload();
     }
 
@@ -73,7 +73,7 @@ final class CategoryItemsScreen extends Screen {
     }
 
     private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(Button.builder(Ui.tr(key), ignored -> {
+        return addRenderableWidget(MenuTheme.button(Ui.tr(key), ignored -> {
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
         }).bounds(x, y, Math.max(24, w), 20).build());
@@ -87,7 +87,7 @@ final class CategoryItemsScreen extends Screen {
         } catch (IOException failure) {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not access category entries", failure);
             status = Ui.tr("items.read_error");
-            statusColor = RegionFlow.ERROR_COLOR;
+            statusColor = MenuTheme.ERROR;
             items = List.of();
             chests = List.of();
         }
@@ -108,8 +108,8 @@ final class CategoryItemsScreen extends Screen {
         if (!valid.getAsBoolean()) return;
         minecraft.gui.setScreen(new CategoryChestsScreen(catalog, region, category, valid,
                 () -> minecraft.gui.setScreen(new CategoryItemsScreen(catalog, region, category, valid, back,
-                        Component.empty(), RegionFlow.STATUS_COLOR)),
-                Component.empty(), RegionFlow.STATUS_COLOR));
+                        Component.empty(), MenuTheme.MUTED)),
+                Component.empty(), MenuTheme.MUTED));
     }
 
     private int pages() { return items.isEmpty() || pageSize == 0 ? 1 : 1 + (items.size() - 1) / pageSize; }
@@ -128,14 +128,14 @@ final class CategoryItemsScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 12, top, left + inner + 12, footer + 26, 0xEE18212B);
-        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
-        graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
-        if (!compact) line(graphics, Ui.text("categories.region", region), top + 24, 0xFFB9C9D8);
+        MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
+        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
+        if (!compact) line(graphics, Ui.text("categories.region", region), top + 24, MenuTheme.MUTED);
         String summary = status.getString();
+        int statusY = gridTop - (compact && inner < 240 ? 11 : 13);
         line(graphics, summary.isEmpty()
                 ? (items.isEmpty() ? Ui.text("items.empty") : Ui.text("items.count", items.size()))
-                : summary, gridTop - 13, statusColor);
+                : summary, statusY, statusColor);
         int first = page * pageSize;
         for (int i = 0; i < pageSize && first + i < items.size(); i++) {
             int col = i % cols;
@@ -144,10 +144,11 @@ final class CategoryItemsScreen extends Screen {
             int y = gridTop + row * CELL_HEIGHT;
             String id = items.get(first + i);
             String name = ItemCatalog.displayName(id);
-            graphics.fill(x + 1, y, x + cellW - 2, y + CELL_HEIGHT - 2, (row & 1) == 0 ? 0xFF263646 : 0xFF212E3D);
+            MenuTheme.slot(graphics, x + 1, y, x + cellW - 2, y + CELL_HEIGHT - 2,
+                    (row & 1) == 0 ? MenuTheme.SLOT : MenuTheme.SIDEBAR, false);
             var stack = ItemCatalog.stack(id);
             if (stack != null && !stack.isEmpty()) graphics.item(stack, x + 4, y + 2);
-            graphics.text(font, font.plainSubstrByWidth(name, cellW - 28), x + 24, y + 6, 0xFFE5ECF2);
+            graphics.text(font, font.plainSubstrByWidth(name, cellW - 28), x + 24, y + 6, MenuTheme.TEXT);
             if (mouseX >= x && mouseX < x + cellW && mouseY >= y && mouseY < y + CELL_HEIGHT - 2) {
                 graphics.setTooltipForNextFrame(Component.literal(name + " — " + id), mouseX, mouseY);
             }

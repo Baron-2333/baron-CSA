@@ -111,6 +111,43 @@ public final class PathPlannerTest {
                 "Giving up after the node budget");
         check(longRow.find(new PathPlanner.Node(0, 128, 0), n -> n.x() == 200) != null, "Long paths work with enough budget");
 
+        // Both boxes are reachable from the input, but a one-way drop makes the second leg impossible.
+        var fork = new MapWorld();
+        fork.floor(-3, -1, 0, 124);
+        fork.floor(0, 0, 0, 128);
+        fork.floor(1, 3, 0, 124);
+        var input = new PathPlanner.Node(0, 128, 0);
+        var left = new PathPlanner.Node(-3, 124, 0);
+        var right = new PathPlanner.Node(3, 124, 0);
+        var itinerary = new IntakeStands(input);
+        var intoLeft = fork.find(itinerary.nextStart(), left::equals);
+        check(intoLeft != null && fork.find(input, right::equals) != null, "Both drops are reachable from the input");
+        itinerary.accept(intoLeft);
+        check(fork.find(itinerary.nextStart(), right::equals) == null, "Reject the second leg before the first pickup");
+        fork.floor(-3, 3, 0, 128);
+        var both = new IntakeStands(input);
+        var near = new PathPlanner.Node(-3, 128, 0);
+        var far = new PathPlanner.Node(3, 128, 0);
+        both.accept(fork.find(both.nextStart(), near::equals));
+        both.accept(fork.find(both.nextStart(), far::equals));
+        var waypoint = both.walkLeg(0, false);
+        var drop = both.walkLeg(1, true);
+        check(!waypoint.requiresContainerAccess() && drop.requiresContainerAccess(), "Only the unloading leg needs a box");
+        var viaWaypoint = fork.find(input, waypoint.goal(ignored -> {
+            throw new AssertionError("A waypoint must not check its box");
+        }));
+        check(viaWaypoint != null && viaWaypoint.getLast().equals(near), "Walk to the verified waypoint without its box");
+        check(fork.find(near, drop.goal(ignored -> false)) == null, "An unloading stand still needs box access");
+        var toDrop = fork.find(near, drop.goal(ignored -> true));
+        check(toDrop != null && toDrop.getLast().equals(far), "Unload at the verified stand when its box is accessible");
+
+        var landing = new IntakeStands.LandingWait();
+        for (int tick = 0; tick < 29; tick++) {
+            check(landing.check(false) == IntakeStands.Landing.WAIT, "Airborne ticks must delay pickup");
+        }
+        check(landing.check(true) == IntakeStands.Landing.READY, "Landing allows preflight to continue");
+        check(landing.check(false) == IntakeStands.Landing.TIMED_OUT, "A later airborne tick before opening uses the same budget");
+
         System.out.println("PASS: A* path finding, step up/down rules, detours and limits");
     }
 

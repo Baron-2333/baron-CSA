@@ -24,11 +24,7 @@ import net.minecraft.world.level.block.state.properties.ChestType;
 final class WarehouseStockReader {
     private WarehouseStockReader() {}
 
-    static void request(Minecraft client, List<CatalogStore.BoundChest> chests, Consumer<WarehouseStock> result) {
-        request(client, chests, null, result);
-    }
-
-    static void request(Minecraft client, List<CatalogStore.BoundChest> chests, CatalogStore.BoundChest output,
+    static void request(Minecraft client, List<CatalogStore.BoundChest> chests, java.util.Set<ChestKey> inputs,
                         Consumer<WarehouseStock> result) {
         var server = client.getSingleplayerServer();
         if (server == null || server.isPublished()) { result.accept(null); return; }
@@ -37,7 +33,7 @@ final class WarehouseStockReader {
             return;
         }
         String dimension = client.level == null ? "" : client.level.dimension().identifier().toString();
-        server.submit(() -> read(server, chests, output, dimension)).whenComplete((stock, error) -> client.execute(() -> {
+        server.submit(() -> read(server, chests, null, inputs, dimension)).whenComplete((stock, error) -> client.execute(() -> {
             if (client.getSingleplayerServer() != server || server.isPublished()) return;
             if (error != null) {
                 System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not read warehouse inventory", error);
@@ -51,11 +47,11 @@ final class WarehouseStockReader {
 
     /** Read display totals and the exact same source candidates used by the mover. */
     static void requestWarehouse(Minecraft client, List<CatalogStore.BoundChest> bindings, WarehouseRegion region,
-                                 CatalogStore.BoundChest output, Consumer<Snapshot> result) {
+                                 CatalogStore.BoundChest output, java.util.Set<ChestKey> inputs, Consumer<Snapshot> result) {
         var server = client.getSingleplayerServer();
         if (server == null || server.isPublished()) { result.accept(null); return; }
         String dimension = client.level == null ? "" : client.level.dimension().identifier().toString();
-        server.submit(() -> readWarehouse(server, bindings, region, output, dimension)).whenComplete((snapshot, error) -> client.execute(() -> {
+        server.submit(() -> readWarehouse(server, bindings, region, output, inputs, dimension)).whenComplete((snapshot, error) -> client.execute(() -> {
             if (client.getSingleplayerServer() != server || server.isPublished()) return;
             if (error != null) {
                 System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not scan warehouse region", error);
@@ -65,7 +61,7 @@ final class WarehouseStockReader {
     }
 
     private static Snapshot readWarehouse(IntegratedServer server, List<CatalogStore.BoundChest> bindings,
-                                          WarehouseRegion region, CatalogStore.BoundChest output, String dimension) {
+                                          WarehouseRegion region, CatalogStore.BoundChest output, java.util.Set<ChestKey> inputs, String dimension) {
         var bounds = WarehouseScanBounds.of(region);
         var dim = Identifier.tryParse(region.dimension());
         var level = dim == null ? null : server.getLevel(ResourceKey.create(Registries.DIMENSION, dim));
@@ -75,6 +71,9 @@ final class WarehouseStockReader {
         var areaCandidates = new java.util.LinkedHashMap<ChestKey, ContainerLookup.Found>();
         int missing = level == null || !bounds.supported() ? -1 : visitArea(level, region, bounds, (pos, state) -> {
             var half = ContainerLookup.key(level, pos);
+            if (inputs.contains(half) || (!inputs.isEmpty() && state.getBlock() instanceof ChestBlock
+                    && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
+                    && inputs.contains(ContainerLookup.key(level, ChestBlock.getConnectedBlockPos(pos, state))))) return;
             // A partner outside the selection cannot affect readability of the selected half.
             if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
                     && !inside(region, ChestBlock.getConnectedBlockPos(pos, state))) {
@@ -101,20 +100,21 @@ final class WarehouseStockReader {
             }
         });
         var sources = combinedBindings(bindings, region, dimension, output, areaCandidates);
-        var stock = read(server, sources, output, dimension);
+        var stock = read(server, sources, output, inputs, dimension);
         if (missing < 0) return new Snapshot(stock, null);
-        addBoundDisplay(server, bindings, display);
+        addBoundDisplay(server, bindings, inputs, display);
         var areaStock = builder.finish();
         var coverage = new WarehouseStock.Coverage(areaStock.loaded(), areaStock.unavailable(), missing, stock.unavailable());
         return new Snapshot(stock, new AreaScan(display.finish(), coverage, sources.size() - bindings.size()));
     }
 
-    private static void addBoundDisplay(IntegratedServer server, List<CatalogStore.BoundChest> bindings, WarehouseStock.Display display) {
+    private static void addBoundDisplay(IntegratedServer server, List<CatalogStore.BoundChest> bindings, java.util.Set<ChestKey> inputs, WarehouseStock.Display display) {
         var seen = new java.util.HashSet<ChestKey>();
         for (var binding : bindings) {
             var level = level(server, binding.key());
             var found = level == null ? null : ContainerLookup.at(level, position(binding.key()));
-            if (found == null || !compatible(binding.kind(), found.kind()) || !seen.add(found.key())) continue;
+            if (found == null || ContainerLookup.matchesAny(found, inputs)
+                    || !compatible(binding.kind(), found.kind()) || !seen.add(found.key())) continue;
             var first = loadedContainer(level, position(found.key()));
             var second = found.other() == null ? null : loadedContainer(level, found.other());
             if (first == null || (found.other() != null && second == null)) continue;
@@ -220,7 +220,7 @@ final class WarehouseStockReader {
     private record StockCounts(Map<String, Integer> total, Map<String, Integer> movable) {}
 
     private static WarehouseStock read(IntegratedServer server, List<CatalogStore.BoundChest> bindings,
-                                       CatalogStore.BoundChest output, String dimension) {
+                                       CatalogStore.BoundChest output, java.util.Set<ChestKey> inputs, String dimension) {
         var builder = new WarehouseStock.Builder();
         var snapshots = new HashMap<ChestKey, StockCounts>();
         ChestKey outputKey = null;
@@ -228,15 +228,17 @@ final class WarehouseStockReader {
         if (output != null && output.key().dimension().equals(dimension)) {
             var level = level(server, output.key());
             var found = level == null ? null : ContainerLookup.at(level, position(output.key()));
-            if (found != null && compatible(output.kind(), found.kind())) {
+            if (found != null && !ContainerLookup.matchesAny(found, inputs) && compatible(output.kind(), found.kind())) {
                 outputRoom = outputRoom(level, found);
                 if (outputRoom != null) outputKey = found.key();
             }
         }
         for (var binding : bindings) {
             var key = binding.key();
+            if (inputs.contains(key)) continue;
             var level = level(server, key);
             var found = level == null ? null : ContainerLookup.at(level, position(key));
+            if (found != null && ContainerLookup.matchesAny(found, inputs)) continue;
             if (found == null || !compatible(binding.kind(), found.kind())) {
                 builder.unavailable(key);
                 continue;

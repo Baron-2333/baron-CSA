@@ -10,7 +10,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
@@ -26,7 +25,7 @@ final class RegionScreen extends Screen {
     private int statusColor;
     private String name = "";
     private boolean naming;
-    private int page, rows, left, top, inner, footer;
+    private int page, rows, left, top, inner, footer, nameInputY;
     private Button previous, next, nextStep;
 
     RegionScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, Consumer<String> start,
@@ -38,7 +37,7 @@ final class RegionScreen extends Screen {
         this.start = start;
         this.back = back;
         this.status = status;
-        this.statusColor = statusColor;
+        this.statusColor = MenuTheme.statusColor(statusColor);
         this.naming = startNaming;
         reload();
     }
@@ -53,18 +52,19 @@ final class RegionScreen extends Screen {
         rows = Math.max(1, (footer - (top + 73)) / 22);
         page = Math.min(page, pages() - 1);
         if (naming) {
-            var input = new EditBox(font, left, top + 64, inner, 20, Ui.tr("region.name"));
+            nameInputY = top + (Layout.compact(frame.height()) ? 44 : 64);
+            var input = MenuTheme.editBox(font, left, nameInputY, inner, 20, Ui.tr("region.name"));
             input.setMaxLength(64);
             input.setHint(Ui.tr("region.name"));
             input.setValue(name);
             addRenderableWidget(input);
             int half = inner / 2 - 3;
-            nextStep = button("region.next_step", left, top + 90, half, this::beginSelection);
+            nextStep = button("region.next_step", left, nameInputY + 26, half, this::beginSelection);
             nextStep.active = BindingPanel.validCategory(name);
-            button("region.cancel", left + inner - half, top + 90, half, () -> {
+            button("region.cancel", left + inner - half, nameInputY + 26, half, () -> {
                 naming = false;
                 status = Component.empty();
-                statusColor = RegionFlow.STATUS_COLOR;
+                statusColor = MenuTheme.MUTED;
                 rebuildWidgets();
             });
             input.setResponder(value -> { name = value; nextStep.active = BindingPanel.validCategory(value); });
@@ -73,7 +73,7 @@ final class RegionScreen extends Screen {
             button("region.create", left, top + 30, Math.min(152, inner), () -> {
                 naming = true;
                 status = Component.empty();
-                statusColor = RegionFlow.STATUS_COLOR;
+                statusColor = MenuTheme.MUTED;
                 rebuildWidgets();
             });
             int nav = Math.min(70, (inner - 84) / 2);
@@ -85,7 +85,7 @@ final class RegionScreen extends Screen {
     }
 
     private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(Button.builder(Ui.tr(key), ignored -> {
+        return addRenderableWidget(MenuTheme.button(Ui.tr(key), ignored -> {
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
         }).bounds(x, y, w, 20).build());
@@ -96,11 +96,11 @@ final class RegionScreen extends Screen {
         if (!BindingPanel.validCategory(value)) return;
         if (entries.stream().anyMatch(entry -> entry.name().equals(value))) {
             status = Ui.tr("region.duplicate");
-            statusColor = RegionFlow.ERROR_COLOR;
+            statusColor = MenuTheme.ERROR;
             return;
         }
         status = Component.empty();
-        statusColor = RegionFlow.STATUS_COLOR;
+        statusColor = MenuTheme.MUTED;
         start.accept(value);
     }
 
@@ -110,7 +110,7 @@ final class RegionScreen extends Screen {
         catch (IOException failure) {
             log(failure);
             status = Ui.tr("region.read_error");
-            statusColor = RegionFlow.ERROR_COLOR;
+            statusColor = MenuTheme.ERROR;
             entries = List.of();
         }
     }
@@ -144,22 +144,21 @@ final class RegionScreen extends Screen {
         if (!valid.getAsBoolean()) return;
         minecraft.gui.setScreen(new RegionCategoriesScreen(catalog, entry.name(), valid,
                 () -> minecraft.gui.setScreen(new RegionScreen(store, catalog, valid, start, back,
-                        Component.empty(), RegionFlow.STATUS_COLOR, false)),
-                Component.empty(), RegionFlow.STATUS_COLOR));
+                        Component.empty(), MenuTheme.MUTED, false)),
+                Component.empty(), MenuTheme.MUTED));
     }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 12, top, left + inner + 12, footer + 26, 0xEE18212B);
-        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
-        graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
+        MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
+        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
         if (naming) {
-            line(graphics, status.getString(), top + 116, statusColor);
+            line(graphics, status.getString(), nameInputY + 52, statusColor);
         } else {
             int createWidth = Math.min(152, inner);
             if (inner >= 330) {
                 graphics.text(font, font.plainSubstrByWidth(Ui.text("region.list_hint"), inner - createWidth - 8),
-                        left + createWidth + 8, top + 44, 0xFF7F93A6);
+                        left + createWidth + 8, top + 44, MenuTheme.MUTED);
             }
             String summary = status.getString();
             line(graphics, summary.isEmpty() ? Ui.text("region.count", entries.size()) : summary, top + 56, statusColor);
@@ -167,10 +166,12 @@ final class RegionScreen extends Screen {
             for (int i = 0; i < rows && start + i < entries.size(); i++) {
                 int y = top + 70 + i * 22;
                 var entry = entries.get(start + i);
-                line(graphics, entry.name(), y, 0xFFFFFFFF);
                 String range = entry.region().dimension() + "  " + bounds(entry.region());
-                line(graphics, range, y + 10, 0xFFB9C9D8);
-                if (mouseX >= left && mouseX < left + inner && mouseY >= y && mouseY < y + 20) {
+                boolean hover = mouseX >= left && mouseX < left + inner && mouseY >= y && mouseY < y + 20;
+                MenuTheme.slot(graphics, left, y, left + inner, y + 20, hover ? MenuTheme.SELECTED : MenuTheme.SLOT, hover);
+                graphics.text(font, font.plainSubstrByWidth(entry.name(), inner - 12), left + 6, y + 1, MenuTheme.TEXT);
+                graphics.text(font, font.plainSubstrByWidth(range, inner - 12), left + 6, y + 10, MenuTheme.MUTED);
+                if (hover) {
                     graphics.setTooltipForNextFrame(Component.literal(entry.name() + " — " + range), mouseX, mouseY);
                 }
             }

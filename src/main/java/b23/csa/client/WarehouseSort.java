@@ -24,6 +24,17 @@ final class WarehouseSort {
 
     static Plan plan(List<Box> boxes, Map<String, Set<String>> rules, ToIntFunction<String> limit,
                      BiPredicate<ChestKey, ChestKey> eligible) {
+        return allocate(boxes, boxes, false, rules, limit, eligible);
+    }
+
+    static Plan intake(Box input, List<Box> destinations, Map<String, Set<String>> rules,
+                       ToIntFunction<String> limit, BiPredicate<ChestKey, ChestKey> eligible) {
+        return allocate(List.of(input), destinations, true, rules, limit, eligible);
+    }
+
+    private static Plan allocate(List<Box> sources, List<Box> destinations, boolean intake,
+                                 Map<String, Set<String>> rules, ToIntFunction<String> limit,
+                                 BiPredicate<ChestKey, ChestKey> eligible) {
         var owner = new HashMap<String, String>();
         var ambiguous = new java.util.HashSet<String>();
         rules.forEach((category, items) -> items.forEach(item -> {
@@ -31,21 +42,22 @@ final class WarehouseSort {
             if (previous != null && !previous.equals(category)) ambiguous.add(item);
         }));
         var available = new LinkedHashMap<ChestKey, Capacity>();
-        for (var box : boxes) if (box.room() != null) available.put(box.key(), new Capacity(box.room()));
+        for (var box : destinations) if (box.room() != null) available.put(box.key(), new Capacity(box.room()));
         var moves = new LinkedHashMap<Pair, Map<String, Integer>>();
         long left = 0;
-        for (var source : boxes) {
-            if (!available.containsKey(source.key())) continue;
+        for (var source : sources) {
+            if (source.room() == null) continue;
             for (var stack : new java.util.TreeMap<>(source.stock()).entrySet()) {
                 var item = stack.getKey();
                 var target = owner.get(item);
-                if (source.category() == null ? target == null : rules.getOrDefault(source.category(), Set.of()).contains(item)) continue;
+                if (!intake && (source.category() == null ? target == null
+                        : rules.getOrDefault(source.category(), Set.of()).contains(item))) continue;
                 int remaining = stack.getValue();
                 if (!ambiguous.contains(item)) {
                     int stackLimit = limit.applyAsInt(item);
                     // Search every eligible destination's compatible stacks before reserving any new slot.
                     for (int pass = 0; pass < 2 && remaining > 0; pass++) {
-                        for (var dest : boxes) {
+                        for (var dest : destinations) {
                             var capacity = available.get(dest.key());
                             if (capacity == null || source.key().equals(dest.key()) || !java.util.Objects.equals(target, dest.category())
                                     || !eligible.test(source.key(), dest.key())) continue;

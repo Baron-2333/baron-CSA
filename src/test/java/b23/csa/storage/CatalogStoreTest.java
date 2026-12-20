@@ -94,8 +94,43 @@ public final class CatalogStoreTest {
         catch (IllegalArgumentException expected) { badOutput = true; }
         check(badOutput, "Shulker boxes cannot be output chests");
         check(Files.isRegularFile(root.resolve("b23-csa/output-chest.properties")), "Output chest lives in its own file");
+        check(reopened.inputChest("仓库一").isEmpty(), "Existing saves have no input by default");
+        var intake = new CatalogStore.BoundChest(new ChestKey("minecraft:overworld", 99, 65, 5), "barrel");
+        reopened.setInputChest("仓库一", intake);
+        check(new CatalogStore(root).inputChest("仓库一").orElseThrow().equals(intake)
+                && reopened.inputChest("仓库二").isEmpty(), "Input chest persists separately per warehouse");
+        boolean duplicatePort = false;
+        try { reopened.setInputChest("仓库一", reopened.outputChest("仓库一").orElseThrow()); }
+        catch (IllegalArgumentException expected) { duplicatePort = true; }
+        check(duplicatePort && reopened.inputChest("仓库一").orElseThrow().equals(intake), "Input and output cannot share a block");
+        boolean crossOutput = false;
+        try { reopened.setOutputChest("仓库二", intake); }
+        catch (IllegalArgumentException expected) { crossOutput = true; }
+        check(crossOutput && reopened.outputChest("仓库二").isEmpty(), "Another warehouse cannot use the input as output");
+        var half = new ChestKey("minecraft:overworld", 100, 65, 5);
+        var doublePort = new CatalogStore.BoundChest(half, "double_chest");
+        boolean aliasConflict = false;
+        try { reopened.setInputChest("仓库二", doublePort, List.of(intake.key())); }
+        catch (IllegalArgumentException expected) { aliasConflict = true; }
+        check(aliasConflict && reopened.inputChest("仓库二").isEmpty(), "The other half cannot acquire a second input role");
+        boolean crossClassification = false;
+        try { reopened.setInputChest("仓库二", boundA); }
+        catch (IllegalArgumentException expected) { crossClassification = true; }
+        check(crossClassification, "Inputs cannot use another warehouse's classified chest");
+        boolean classifyInput = false;
+        try { reopened.addChests("仓库一", "木板", List.of(doublePort), List.of(intake.key())); }
+        catch (IllegalArgumentException expected) { classifyInput = true; }
+        check(classifyInput && !reopened.warehouseChests("仓库一").contains(doublePort), "An input alias cannot be classified");
+        var scope = reopened.portScope("仓库二");
+        check(scope.inputs().contains(intake.key()) && scope.foreignInputs().contains(intake.key())
+                && scope.outputs().contains(chestC) && scope.classified().contains(chestA), "Snapshot reserves other warehouses' ports and bindings");
+        var reserved = scope.mixedStorageReserved();
+        check(reserved.containsAll(List.of(intake.key(), chestC, chestA)),
+                "A foreign classified chest must also be reserved from mixed storage");
+        check(!reserved.contains(half), "An unbound container can still be mixed storage");
         check(reopened.deleteRegion("仓库一") && !reopened.deleteRegion("仓库一"), "Deleting a region clears its categories");
-        check(reopened.outputChest("仓库一").isEmpty(), "Deleting a warehouse clears its output chest");
+        check(reopened.outputChest("仓库一").isEmpty() && reopened.inputChest("仓库一").isEmpty(),
+                "Deleting a warehouse clears both ports");
         check(reopened.categories("仓库一").isEmpty() && reopened.chests("仓库一", "木板").isEmpty()
                 && reopened.categories("仓库二").size() == 1, "Other regions stay intact");
         System.out.println("PASS: warehouse category catalog storage");

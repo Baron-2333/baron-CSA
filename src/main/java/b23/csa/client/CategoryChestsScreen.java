@@ -18,6 +18,7 @@ final class CategoryChestsScreen extends Screen {
     private final BooleanSupplier valid;
     private final Runnable back;
     private List<CatalogStore.BoundChest> chests = List.of();
+    private java.util.Set<ChestKey> reservedInputs = java.util.Set.of();
     private Component status;
     private int statusColor;
     private int page, rows, left, top, inner, footer;
@@ -36,7 +37,7 @@ final class CategoryChestsScreen extends Screen {
         this.valid = valid;
         this.back = back;
         this.status = status;
-        this.statusColor = statusColor;
+        this.statusColor = MenuTheme.statusColor(statusColor);
         reload();
     }
 
@@ -63,7 +64,7 @@ final class CategoryChestsScreen extends Screen {
     }
 
     private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(Button.builder(Ui.tr(key), source -> {
+        return addRenderableWidget(MenuTheme.button(Ui.tr(key), source -> {
             if (minecraft.gui.screen() != this || !children().contains(source)) return;
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
@@ -73,7 +74,7 @@ final class CategoryChestsScreen extends Screen {
     private void requestStock() {
         requested = true;
         long request = ++generation;
-        WarehouseStockReader.request(minecraft, chests, value -> {
+        WarehouseStockReader.request(minecraft, chests, reservedInputs, value -> {
             if (!valid.getAsBoolean() || request != generation) return;
             stock = value;
             stockFailed = value == null;
@@ -82,11 +83,14 @@ final class CategoryChestsScreen extends Screen {
 
     private void reload() {
         if (!valid.getAsBoolean()) return;
-        try { chests = catalog.chests(region, category); }
+        try {
+            chests = catalog.chests(region, category);
+            reservedInputs = catalog.portScope(region).inputs();
+        }
         catch (IOException failure) {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not read category chests", failure);
             status = Ui.tr("chests.read_error");
-            statusColor = RegionFlow.ERROR_COLOR;
+            statusColor = MenuTheme.ERROR;
             chests = List.of();
         }
     }
@@ -101,7 +105,7 @@ final class CategoryChestsScreen extends Screen {
         } catch (IOException failure) {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not remove category chest", failure);
             status = Ui.tr("chests.write_error");
-            statusColor = RegionFlow.ERROR_COLOR;
+            statusColor = MenuTheme.ERROR;
             return;
         }
         generation++;
@@ -109,7 +113,7 @@ final class CategoryChestsScreen extends Screen {
         stock = null;
         stockFailed = false;
         status = Ui.tr("chests.removed");
-        statusColor = RegionFlow.SUCCESS_COLOR;
+        statusColor = MenuTheme.SUCCESS;
         reload();
         rebuildWidgets();
     }
@@ -123,11 +127,10 @@ final class CategoryChestsScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 12, top, left + inner + 12, footer + 26, 0xEE18212B);
-        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
-        graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
-        line(graphics, Ui.text("categories.region", region) + " · " + category, top + 24, 0xFFB9C9D8);
-        line(graphics, Ui.text("chests.unbind_hint"), top + 42, 0xFFB9C9D8);
+        MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
+        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
+        line(graphics, Ui.text("categories.region", region) + " · " + category, top + 24, MenuTheme.MUTED);
+        line(graphics, Ui.text("chests.unbind_hint"), top + 42, MenuTheme.MUTED);
         String summary = status.getString();
         line(graphics, summary.isEmpty()
                 ? (chests.isEmpty() ? Ui.text("chests.empty") : Ui.text("chests.count", chests.size()))
@@ -140,9 +143,10 @@ final class CategoryChestsScreen extends Screen {
             Integer amount = stock == null ? null : stock.counts().get(chest.key());
             String count = amount == null ? Ui.text(stock == null && !stockFailed ? "dashboard.reading" : "dashboard.unknown")
                     : Ui.text("dashboard.box_total", amount);
-            graphics.fill(left, y, left + inner, y + ROW_HEIGHT - 2, (i & 1) == 0 ? 0xFF263646 : 0xFF212E3D);
-            graphics.text(font, font.plainSubstrByWidth(position, inner - 79), left + 5, y + 2, 0xFFE5ECF2);
-            graphics.text(font, font.plainSubstrByWidth(count, inner - 79), left + 5, y + 12, 0xFFA5E5BE);
+            MenuTheme.slot(graphics, left, y, left + inner, y + ROW_HEIGHT - 2,
+                    (i & 1) == 0 ? MenuTheme.SLOT : MenuTheme.SIDEBAR, false);
+            graphics.text(font, font.plainSubstrByWidth(position, inner - 79), left + 5, y + 2, MenuTheme.TEXT);
+            graphics.text(font, font.plainSubstrByWidth(count, inner - 79), left + 5, y + 12, MenuTheme.SUCCESS);
             if (mouseX >= left && mouseX < left + inner - 73 && mouseY >= y && mouseY < y + ROW_HEIGHT - 2) {
                 graphics.setTooltipForNextFrame(Component.literal(position + " · " + count), mouseX, mouseY);
             }

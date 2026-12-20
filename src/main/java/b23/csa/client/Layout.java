@@ -22,6 +22,54 @@ final class Layout {
 
     record StockTile(float centerX, float iconY, float nameY, float quantityY, float totalY) {}
 
+    static final int INPUT_PORT_Y = 36;
+    static final int OUTPUT_PORT_Y = 52;
+    static final int PORT_HEIGHT = 14;
+    static final int STOCK_ROWS_Y = OUTPUT_PORT_Y + PORT_HEIGHT + 2;
+
+    record Rect(int x, int y, int width, int height) {
+        int right() { return x + width; }
+        int bottom() { return y + height; }
+        boolean contains(double px, double py) { return px >= x && px < right() && py >= y && py < bottom(); }
+    }
+
+    record StockControls(Rect previous, Rect name, Rect next, Rect create, Rect intake, Rect input,
+                         Rect scan, Rect sort, Rect output) {}
+
+    static StockControls stockControls(int x, int y, int width) {
+        int gap = 3;
+        int port = Math.min(112, Math.max(34, width / 3));
+        int right = x + width - port;
+        int leftWidth = right - gap - x;
+        int arrow = 13;
+        int head = y + 20;
+        int scan = (leftWidth - gap) / 2;
+        return new StockControls(new Rect(x, head, arrow, PORT_HEIGHT),
+                new Rect(x + arrow + gap, head, leftWidth - (arrow + gap) * 2, PORT_HEIGHT),
+                new Rect(x + leftWidth - arrow, head, arrow, PORT_HEIGHT),
+                new Rect(right, head, port, PORT_HEIGHT),
+                new Rect(x, y + INPUT_PORT_Y, leftWidth, PORT_HEIGHT),
+                new Rect(right, y + INPUT_PORT_Y, port, PORT_HEIGHT),
+                new Rect(x, y + OUTPUT_PORT_Y, scan, PORT_HEIGHT),
+                new Rect(x + scan + gap, y + OUTPUT_PORT_Y, leftWidth - scan - gap, PORT_HEIGHT),
+                new Rect(right, y + OUTPUT_PORT_Y, port, PORT_HEIGHT));
+    }
+
+    record CategoryCards(int x, int y, int width, int columns, int rows) {
+        int pageSize() { return columns * rows; }
+        Rect tile(int index) {
+            int col = index % columns;
+            int gap = 4;
+            int usable = width - gap * (columns - 1);
+            int left = x + usable * col / columns + gap * col;
+            return new Rect(left, y + index / columns * 22, usable * (col + 1) / columns - usable * col / columns, 20);
+        }
+    }
+
+    static CategoryCards categoryCards(int x, int y, int width, int footer) {
+        return new CategoryCards(x, y, width, Math.clamp((width + 4) / 100, 1, 6), rows(footer, y, 22));
+    }
+
     private Layout() {}
 
     static StockTile stockTile(int x, int y, int width, int height, boolean name, boolean grouped) {

@@ -54,7 +54,9 @@ abstract class ServerGamePacketListenerMixin {
                     + "Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;"
                     + "Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;"), remap = false)
     private InteractionResult b23csa$actualUse(ServerPlayerGameMode mode, ServerPlayer player, Level level,
-                                                ItemStack stack, InteractionHand hand, BlockHitResult hit) {
+                                                ItemStack stack, InteractionHand hand, BlockHitResult hit,
+                                                ServerboundUseItemOnPacket packet) {
+        if (!TransferAutomation.allowIntakeUse(player, packet.sequence(), hit.getBlockPos())) return InteractionResult.FAIL;
         var before = player.containerMenu;
         var result = mode.useItemOn(player, level, stack, hand, hit);
         if (before != player.containerMenu && level instanceof ServerLevel serverLevel) {

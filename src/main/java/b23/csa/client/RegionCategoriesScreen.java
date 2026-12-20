@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
@@ -22,7 +21,8 @@ final class RegionCategoriesScreen extends Screen {
     private int statusColor;
     private String name = "";
     private boolean naming;
-    private int page, rows, left, top, inner, footer;
+    private Layout.CategoryCards cards;
+    private int page, left, top, inner, footer, nameInputY;
     private Button previous, next, confirm;
 
     RegionCategoriesScreen(CatalogStore catalog, String region, BooleanSupplier valid, Runnable back,
@@ -33,7 +33,7 @@ final class RegionCategoriesScreen extends Screen {
         this.valid = valid;
         this.back = back;
         this.status = status;
-        this.statusColor = statusColor;
+        this.statusColor = MenuTheme.statusColor(statusColor);
         reload();
     }
 
@@ -44,21 +44,22 @@ final class RegionCategoriesScreen extends Screen {
         inner = Math.max(160, frame.width() - 24);
         top = frame.top();
         footer = frame.top() + frame.height() - 26;
-        rows = Math.max(1, (footer - (top + 76) - 2) / 22);
+        cards = Layout.categoryCards(left, top + (Layout.compact(frame.height()) ? 70 : 76), inner, footer);
         page = Math.min(page, pages() - 1);
         if (naming) {
-            var input = new EditBox(font, left, top + 64, inner, 20, Ui.tr("categories.name"));
+            nameInputY = top + (Layout.compact(frame.height()) ? 44 : 64);
+            var input = MenuTheme.editBox(font, left, nameInputY, inner, 20, Ui.tr("categories.name"));
             input.setMaxLength(64);
             input.setHint(Ui.tr("categories.name"));
             input.setValue(name);
             addRenderableWidget(input);
             int half = inner / 2 - 3;
-            confirm = button("categories.create_confirm", left, top + 90, half, this::create);
+            confirm = button("categories.create_confirm", left, nameInputY + 26, half, this::create);
             confirm.active = BindingPanel.validCategory(name);
-            button("region.cancel", left + inner - half, top + 90, half, () -> {
+            button("region.cancel", left + inner - half, nameInputY + 26, half, () -> {
                 naming = false;
                 status = Component.empty();
-                statusColor = RegionFlow.STATUS_COLOR;
+                statusColor = MenuTheme.MUTED;
                 rebuildWidgets();
             });
             input.setResponder(value -> { name = value; confirm.active = BindingPanel.validCategory(value); });
@@ -67,7 +68,7 @@ final class RegionCategoriesScreen extends Screen {
             button("categories.create", left, top + 38, Math.min(152, inner), () -> {
                 naming = true;
                 status = Component.empty();
-                statusColor = RegionFlow.STATUS_COLOR;
+                statusColor = MenuTheme.MUTED;
                 rebuildWidgets();
             });
             int nav = Math.min(70, (inner - 84) / 2);
@@ -79,7 +80,7 @@ final class RegionCategoriesScreen extends Screen {
     }
 
     private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(Button.builder(Ui.tr(key), ignored -> {
+        return addRenderableWidget(MenuTheme.button(Ui.tr(key), ignored -> {
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
         }).bounds(x, y, w, 20).build());
@@ -90,25 +91,25 @@ final class RegionCategoriesScreen extends Screen {
         if (!BindingPanel.validCategory(value)) return;
         if (entries.stream().anyMatch(entry -> entry.name().equals(value))) {
             status = Ui.tr("categories.duplicate");
-            statusColor = RegionFlow.ERROR_COLOR;
+            statusColor = MenuTheme.ERROR;
             return;
         }
         try {
             if (!catalog.createCategory(region, value)) {
                 status = Ui.tr("categories.duplicate");
-                statusColor = RegionFlow.ERROR_COLOR;
+                statusColor = MenuTheme.ERROR;
                 return;
             }
         } catch (IOException failure) {
             log(failure);
             status = Ui.tr("categories.write_error");
-            statusColor = RegionFlow.ERROR_COLOR;
+            statusColor = MenuTheme.ERROR;
             return;
         }
         naming = false;
         name = "";
         status = Ui.tr("categories.created", value);
-        statusColor = RegionFlow.SUCCESS_COLOR;
+        statusColor = MenuTheme.SUCCESS;
         reload();
         rebuildWidgets();
     }
@@ -119,7 +120,7 @@ final class RegionCategoriesScreen extends Screen {
         catch (IOException failure) {
             log(failure);
             status = Ui.tr("categories.read_error");
-            statusColor = RegionFlow.ERROR_COLOR;
+            statusColor = MenuTheme.ERROR;
             entries = List.of();
         }
     }
@@ -128,7 +129,7 @@ final class RegionCategoriesScreen extends Screen {
         System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not access warehouse categories", failure);
     }
 
-    private int pages() { return entries.isEmpty() ? 1 : 1 + (entries.size() - 1) / rows; }
+    private int pages() { return entries.isEmpty() || cards.pageSize() == 0 ? 1 : 1 + (entries.size() - 1) / cards.pageSize(); }
     private void updateNavigation() { previous.active = page > 0; next.active = page + 1 < pages(); }
 
     @Override public void tick() { if (!valid.getAsBoolean()) minecraft.gui.setScreen(null); }
@@ -138,10 +139,9 @@ final class RegionCategoriesScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         if (super.mouseClicked(event, doubleClick)) return true;
         if (naming || event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
-        int first = page * rows;
-        for (int i = 0; i < rows && first + i < entries.size(); i++) {
-            int y = top + 76 + i * 22;
-            if (event.x() >= left && event.x() < left + inner && event.y() >= y && event.y() < y + 20) {
+        int first = page * cards.pageSize();
+        for (int i = 0; i < cards.pageSize() && first + i < entries.size(); i++) {
+            if (cards.tile(i).contains(event.x(), event.y())) {
                 openCategory(entries.get(first + i).name());
                 return true;
             }
@@ -153,32 +153,34 @@ final class RegionCategoriesScreen extends Screen {
         if (!valid.getAsBoolean()) return;
         minecraft.gui.setScreen(new CategoryItemsScreen(catalog, region, category, valid,
                 () -> minecraft.gui.setScreen(new RegionCategoriesScreen(catalog, region, valid, back,
-                        Component.empty(), RegionFlow.STATUS_COLOR)),
-                Component.empty(), RegionFlow.STATUS_COLOR));
+                        Component.empty(), MenuTheme.MUTED)),
+                Component.empty(), MenuTheme.MUTED));
     }
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left - 12, top, left + inner + 12, footer + 26, 0xEE18212B);
-        graphics.fill(left - 12, top, left + inner + 12, top + 2, 0xFF62BF94);
-        graphics.centeredText(font, title, width / 2, top + 9, 0xFFFFFFFF);
-        line(graphics, Ui.text("categories.region", region), top + 24, 0xFFB9C9D8);
+        MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
+        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
+        line(graphics, Ui.text("categories.region", region), top + 24, MenuTheme.MUTED);
         if (naming) {
-            line(graphics, status.getString(), top + 116, statusColor);
+            line(graphics, status.getString(), nameInputY + 52, statusColor);
         } else {
             String summary = status.getString();
             String text = summary.isEmpty() ? Ui.text("categories.count", entries.size()) : summary;
-            line(graphics, text, top + 62, statusColor);
+            line(graphics, text, top + (cards.y() - top == 70 ? 59 : 62), statusColor);
             if (entries.isEmpty() && summary.isEmpty()) {
-                line(graphics, Ui.text("categories.empty"), top + 82, 0xFF7F93A6);
+                line(graphics, Ui.text("categories.empty"), top + 82, MenuTheme.MUTED);
             }
-            int first = page * rows;
-            for (int i = 0; i < rows && first + i < entries.size(); i++) {
-                int y = top + 76 + i * 22;
+            int first = page * cards.pageSize();
+            for (int i = 0; i < cards.pageSize() && first + i < entries.size(); i++) {
+                var tile = cards.tile(i);
                 var entry = entries.get(first + i);
-                line(graphics, entry.name(), y, 0xFFFFFFFF);
-                line(graphics, Ui.text("categories.items_count", entry.itemCount()), y + 10, 0xFFB9C9D8);
-                if (mouseX >= left && mouseX < left + inner && mouseY >= y && mouseY < y + 20) {
+                boolean hover = tile.contains(mouseX, mouseY);
+                MenuTheme.slot(graphics, tile.x(), tile.y(), tile.right(), tile.bottom(), hover ? MenuTheme.SELECTED : MenuTheme.SLOT, hover);
+                graphics.text(font, font.plainSubstrByWidth(entry.name(), tile.width() - 12), tile.x() + 6, tile.y() + 1, MenuTheme.TEXT);
+                String count = Ui.text("categories.items_count", entry.itemCount());
+                graphics.text(font, font.plainSubstrByWidth(count, tile.width() - 12), tile.x() + 6, tile.y() + 10, MenuTheme.MUTED);
+                if (hover) {
                     graphics.setTooltipForNextFrame(Component.literal(entry.name() + " — " + entry.itemCount()), mouseX, mouseY);
                 }
             }
