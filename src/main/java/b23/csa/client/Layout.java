@@ -160,6 +160,19 @@ final class Layout {
         return Math.max(0, (footer - firstRow - 2) / rowHeight);
     }
 
+    static int settingsTitleY(int y) { return y + 10; }
+
+    record SliderRow(Rect label, Rect track) {}
+
+    static SliderRow sliderRow(int x, int y, int width) {
+        int label = Math.min(144, Math.min(width - 38, Math.max(54, width / 2)));
+        return new SliderRow(new Rect(x, y, label, 14), new Rect(x + label + 6, y, width - label - 6, 14));
+    }
+
+    static Rect settingsAction(int x, int y, int width, int index) {
+        return new Rect(x, y + 28 + 26 * index, Math.min(width, 170), 20);
+    }
+
     static boolean compact(int frameHeight) { return frameHeight < 160; }
 
     static int dashboardFirstRow(int frameHeight, boolean categories) {

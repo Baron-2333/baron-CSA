@@ -52,7 +52,6 @@ public final class TransferAutomation {
     private static final int OPEN_TIMEOUT = 60;
     private static final int CLOSE_TIMEOUT = 30;
     private static final int CLICK_ACK_TIMEOUT = 100;
-    private static final int CLICK_SETTLE = 5;
     private static final int CLICKS_PER_TICK = 4;
     private static final int WALK_STUCK = 80;
 
@@ -129,8 +128,9 @@ public final class TransferAutomation {
     private OpenReceipt receipt;
     private AbstractContainerMenu authorizedMenu;
     private AbstractContainerMenu authorizedServerMenu;
-    private record ObservedMenu(AbstractContainerMenu menu, TransferStackKeys keys) {}
-    private static volatile ObservedMenu observedSortMenu;
+    private record ObservedMenu(TransferAutomation owner, java.util.UUID player,
+                                AbstractContainerMenu menu, TransferStackKeys keys, TransferClickBatch batch) {}
+    private static volatile ObservedMenu observedMenu;
     private TransferStackKeys stackKeys = new TransferStackKeys();
     private List<CatalogStore.BoundChest> explicitMixed = List.of();
 
@@ -371,9 +371,12 @@ public final class TransferAutomation {
     /** Calls vanilla once; observes the authoritative mutation while on the integrated-server thread. */
     public static void observeVanillaClick(ServerPlayer player, AbstractContainerMenu menu, int slot, int button, ContainerInput input) {
         int size = containerSize(menu);
-        var observed = observedSortMenu;
-        if (observed == null || menu != observed.menu() || size <= 0 || (input != ContainerInput.QUICK_MOVE && input != ContainerInput.PICKUP)
-                || !(player.level().getServer() instanceof IntegratedServer local) || local.isPublished()) {
+        var observed = observedMenu;
+        if (observed == null || menu != observed.menu() || player.containerMenu != menu || size <= 0
+                || !player.getUUID().equals(observed.player())
+                || (input != ContainerInput.QUICK_MOVE && input != ContainerInput.PICKUP)
+                || !(player.level().getServer() instanceof IntegratedServer local) || local.isPublished()
+                || observed.owner().server != local) {
             menu.clicked(slot, button, input, player);
             return;
         }
@@ -386,9 +389,10 @@ public final class TransferAutomation {
         var client = Minecraft.getInstance();
         client.execute(() -> {
             var active = current;
-            if (active == null || active.server != local || active.authorizedServerMenu != menu || active.run == null || active.run.batch == null
+            if (active != observed.owner() || active.server != local || active.authorizedServerMenu != menu
+                    || active.run == null || active.run.batch != observed.batch() || observedMenu != observed
                     || client.player == null || !client.player.getUUID().equals(uuid)) return;
-            active.run.batch.confirm(click, before, after);
+            observed.batch().confirm(click, before, after);
         });
     }
 
@@ -729,7 +733,7 @@ public final class TransferAutomation {
         receipt = null;
         authorizedMenu = null;
         authorizedServerMenu = null;
-        observedSortMenu = null;
+        observedMenu = null;
         resetPath();
         if (arrival == State.OPEN_SOURCE && (sortJob != null || intake)) {
             intakeRouteIndex = 0;
@@ -923,7 +927,6 @@ public final class TransferAutomation {
                     if (--menuWait > 0) return;
                     authorizedMenu = menu;
                     authorizedServerMenu = receipt.serverMenu();
-                    if (sortJob != null || intake) observedSortMenu = new ObservedMenu(authorizedServerMenu, stackKeys);
                     onMenuOpened(client, menu, containerSize(menu), afterOpen);
                     return;
                 }
@@ -1000,14 +1003,14 @@ public final class TransferAutomation {
     private AfterClose closeNext = AfterClose.SELECT;
 
     private void closeMenu(AfterClose next) {
-        observedSortMenu = null;
+        observedMenu = null;
         closeNext = next;
         enter(State.CLOSE);
     }
 
     // ------------------------------------------------------------------ exact click runs
 
-    private static final class ClickRun {
+    static final class ClickRun {
         final AbstractContainerMenu menu;
         final WarehouseOrder.Line line;
         final boolean take;
@@ -1015,13 +1018,10 @@ public final class TransferAutomation {
         final int beforeContainer;
         int pickSlot = -1;
         final TransferClickBatch batch;
-        int settle = -1;
-        int expectedMoved;
-        int ackWait;
         int clicks;
 
-        ClickRun(AbstractContainerMenu menu, WarehouseOrder.Line line, boolean take, TransferPlanner.View view, boolean sort) {
-            batch = sort ? new TransferClickBatch() : null;
+        ClickRun(AbstractContainerMenu menu, WarehouseOrder.Line line, boolean take, TransferPlanner.View view) {
+            batch = new TransferClickBatch();
             this.menu = menu;
             this.line = line;
             this.take = take;
@@ -1040,6 +1040,11 @@ public final class TransferAutomation {
             var cursor = view.cursor();
             return moved >= 0 && moved <= line.count()
                     && (cursor.empty() || line.item().equals(cursor.id())) && invDelta + boxDelta + cursor.count() == 0;
+        }
+
+        boolean canCommit(TransferPlanner.View view, boolean stopTaking) {
+            return batch.matchesConfirmed(view) && consistent(view) && view.cursor().empty()
+                    && (take && stopTaking || moved(view) == line.count());
         }
     }
 
@@ -1066,14 +1071,10 @@ public final class TransferAutomation {
             fail(client, Ui.text("transfer.reason.interrupted"));
             return;
         }
-        if (run != null && run.batch != null) {
-            if (run.batch.failed()) { fail(client, Ui.text("transfer.reason.verify")); return; }
-            if (run.batch.pending()) {
-                if (++run.ackWait > CLICK_ACK_TIMEOUT) fail(client, Ui.text("transfer.reason.verify"));
-                return;
-            }
-            run.ackWait = 0;
-            if (!run.batch.matchesConfirmed(readView(menu, size))) { fail(client, Ui.text("transfer.reason.verify")); return; }
+        if (run != null) {
+            var status = run.batch.check(readView(menu, size), CLICK_ACK_TIMEOUT);
+            if (status == TransferClickBatch.Status.FAILED) { fail(client, Ui.text("transfer.reason.verify")); return; }
+            if (status == TransferClickBatch.Status.WAITING) return;
         }
         // Wait for this tick's burst before sending another or committing its counts.
         for (int i = 0; i < CLICKS_PER_TICK; i++) {
@@ -1089,30 +1090,23 @@ public final class TransferAutomation {
                 boolean feasible = take ? TransferPlanner.canTake(view, line.item(), line.count(), limit)
                         : TransferPlanner.canPut(view, line.item(), line.count(), limit);
                 if (!view.cursor().empty() || !feasible) { fail(client, Ui.text("transfer.reason.verify")); return; }
-                run = new ClickRun(menu, line, take, view, sortJob != null || intake);
+                if (authorizedServerMenu == null) { fail(client, Ui.text("transfer.reason.verify")); return; }
+                run = new ClickRun(menu, line, take, view);
+                // Publish before sending: the server can execute the packet immediately. Bind receipts
+                // to this task AND this exact run, not just a reusable menu/container ID.
+                observedMenu = new ObservedMenu(this, player.getUUID(), authorizedServerMenu, stackKeys, run.batch);
             }
             if (!run.consistent(view)) { fail(client, Ui.text("transfer.reason.verify")); return; }
             String item = run.line.item();
             int moved = run.moved(view);
-            if (run.settle >= 0) {
-                if (--run.settle > 0) return;
-                if (!view.cursor().empty() || moved != run.expectedMoved) { fail(client, Ui.text("transfer.reason.verify")); return; }
-                confirmMove(take, item, moved);
-                continue;
-            }
             boolean stopTaking = take && cancelRequested;
             int remaining = stopTaking ? 0 : run.line.count() - moved;
             var step = take ? TransferPlanner.nextTake(view, item, remaining, trip.limit(item), run.pickSlot)
                     : TransferPlanner.nextPut(view, item, remaining, trip.limit(item), run.pickSlot);
             if (step.error() != null || run.clicks >= 8000) { fail(client, Ui.text("transfer.reason.verify")); return; }
             if (step.done()) {
-                if (run.batch == null) {
-                    run.expectedMoved = stopTaking ? moved : run.line.count();
-                    run.settle = CLICK_SETTLE;
-                    return;
-                }
                 if (run.batch.pending()) return;
-                if (!view.cursor().empty() || (!stopTaking && moved != run.line.count())) {
+                if (!run.canCommit(view, stopTaking)) {
                     fail(client, Ui.text("transfer.reason.verify"));
                     return;
                 }
@@ -1124,7 +1118,7 @@ public final class TransferAutomation {
             run.clicks++;
             applyClick(client, menu, click);
             var predicted = readView(menu, size);
-            if (run.batch != null) run.batch.sent(click, view, predicted);
+            run.batch.sent(click, view, predicted);
             // Stop on a rejected or non-progressing operation rather than repeating it in a burst.
             if (player.containerMenu != menu || view.equals(predicted)) {
                 fail(client, Ui.text("transfer.reason.verify"));
@@ -1140,6 +1134,8 @@ public final class TransferAutomation {
             else if (intake) intakeStop.unload(confirmed);
             else trip.unloaded(confirmed);
         }
+        run.batch.abandon();
+        observedMenu = null;
         run = null;
     }
 
@@ -1226,7 +1222,8 @@ public final class TransferAutomation {
     }
 
     private void finish(Minecraft client, String text, boolean error) {
-        observedSortMenu = null;
+        if (run != null) run.batch.abandon();
+        observedMenu = null;
         var player = client.player;
         if (player != null) {
             if (player.input instanceof ScriptedInput scripted) scripted.release();

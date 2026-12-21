@@ -37,7 +37,8 @@ public final class ComponentTransferHarness {
         }
         potions();
         boxes();
-        System.out.println("PASS: real MC potion/shulker supply, routing, exact capacity, conservation and receipt comparison");
+        ordinaryOrderReceipts();
+        System.out.println("PASS: real MC component and ordinary-order supply, capacity, conservation and authoritative receipts");
     }
 
     private static void potions() {
@@ -153,6 +154,100 @@ public final class ComponentTransferHarness {
         check(ItemStack.matches(box.getSlot(0).getItem(), stack) && ItemStack.matches(inventory.getItem(9), wrongVariant)
                         && box.getSlot(size + 35).getItem().isEmpty(),
                 "original effect/contents and unrelated player items remain intact");
+    }
+
+    private static void ordinaryOrderReceipts() {
+        var keys = new TransferStackKeys();
+        var stone = new ItemStack(Items.STONE, 4);
+        var named = stone.copy();
+        named.set(DataComponents.CUSTOM_NAME, Component.literal("keep me"));
+        check(supply(null, stone, named).equals(Map.of("minecraft:stone", 4)),
+                "ordinary order supply includes only plain base-ID stacks");
+        check(keys.key(stone).equals("minecraft:stone") && !keys.key(named).equals(keys.key(stone)),
+                "receipt identity agrees with ordinary supply, without aliasing named components");
+
+        var inventory = new Inventory(null, null);
+        inventory.setItem(9, named.copy());
+        var menu = ChestMenu.oneRow(1, inventory);
+        menu.getSlot(0).set(stone.copy());
+        int size = TransferAutomation.containerSize(menu);
+        var before = TransferAutomation.readView(menu, size, keys);
+        var line = new WarehouseOrder.Line("minecraft:stone", 4);
+        var run = new TransferAutomation.ClickRun(menu, line, true, before);
+        var click = TransferPlanner.nextTake(before, line.item(), line.count(), 64, -1).click();
+        check(click.slot() == 0, "ordinary order selects plain source, not named player stack");
+        menu.quickMoveStack(null, click.slot());
+        var after = TransferAutomation.readView(menu, size, keys);
+        run.batch.sent(click, before, after);
+        for (int tick = 0; tick < 8; tick++) {
+            check(run.batch.check(after, 100) == TransferClickBatch.Status.WAITING && !run.canCommit(after, false),
+                    "ordinary pickup must not commit local prediction after five ticks");
+        }
+        run.batch.confirm(click, before, after);
+        check(run.batch.check(after, 100) == TransferClickBatch.Status.READY && run.canCommit(after, false),
+                "ordinary pickup commits only the exact authoritative inventory/cursor snapshot");
+        check(ItemStack.matches(inventory.getItem(9), named), "ordinary pickup preserves named variant");
+
+        var unload = new TransferAutomation.ClickRun(menu, line, false, after);
+        var put = TransferPlanner.nextPut(after, line.item(), line.count(), 64, -1).click();
+        menu.quickMoveStack(null, put.slot());
+        var delivered = TransferAutomation.readView(menu, size, keys);
+        unload.batch.sent(put, after, delivered);
+        for (int tick = 0; tick < 8; tick++) {
+            check(unload.batch.check(delivered, 100) == TransferClickBatch.Status.WAITING
+                            && !unload.canCommit(delivered, false), "ordinary output cannot report premature completion");
+        }
+        unload.batch.confirm(put, after, delivered);
+        check(unload.canCommit(delivered, false), "matching delayed delivery is allowed");
+
+        var serverInventory = new Inventory(null, null);
+        serverInventory.setItem(8, stone.copy());
+        serverInventory.setItem(9, named.copy());
+        var serverMenu = ChestMenu.oneRow(1, serverInventory);
+        for (int slot = 0; slot < size; slot++) serverMenu.getSlot(slot).set(new ItemStack(Items.DIRT, 64));
+        var fullBefore = TransferAutomation.readView(serverMenu, size, keys);
+        check(fullBefore.slots().get(put.slot()).equals(new TransferPlanner.Stack(line.item(), 4)),
+                "server no-op exercises the actual occupied hotbar source slot");
+        serverMenu.quickMoveStack(null, put.slot());
+        var fullAfter = TransferAutomation.readView(serverMenu, size, keys);
+        check(fullBefore.equals(fullAfter), "vanilla refuses output filled by hopper before processing click");
+        var refused = new TransferAutomation.ClickRun(menu, line, false, after);
+        refused.batch.sent(put, after, delivered);
+        refused.batch.confirm(put, fullBefore, fullAfter);
+        check(refused.batch.check(delivered, 100) == TransferClickBatch.Status.FAILED
+                        && !refused.canCommit(delivered, false), "server no-op must not book a predicted output");
+
+        var missing = new TransferAutomation.ClickRun(menu, line, false, after);
+        missing.batch.sent(put, after, delivered);
+        for (int tick = 0; tick <= 100; tick++) missing.batch.check(delivered, 100);
+        check(missing.batch.failed() && !missing.canCommit(delivered, false), "missing output receipt expires without success");
+        missing.batch.confirm(put, after, delivered);
+        check(!missing.canCommit(delivered, false), "late receipt cannot complete expired ordinary order");
+
+        // Cancellation during a split pickup must wait for the held stack, then return it before closing.
+        var splitInventory = new Inventory(null, null);
+        var splitMenu = ChestMenu.oneRow(2, splitInventory);
+        splitMenu.getSlot(0).set(stone.copy());
+        var splitBefore = TransferAutomation.readView(splitMenu, size, keys);
+        var split = new TransferAutomation.ClickRun(splitMenu, new WarehouseOrder.Line(line.item(), 3), true, splitBefore);
+        var pick = TransferPlanner.nextTake(splitBefore, line.item(), 3, 64, -1).click();
+        splitMenu.getSlot(0).set(ItemStack.EMPTY);
+        splitMenu.setCarried(stone.copy());
+        var held = TransferAutomation.readView(splitMenu, size, keys);
+        split.batch.sent(pick, splitBefore, held);
+        check(!split.canCommit(held, true), "cancel cannot finish a pending cursor pickup");
+        split.batch.confirm(pick, splitBefore, held);
+        check(!split.canCommit(held, true), "confirmed held cursor must be returned before cancellation completes");
+        var restore = TransferPlanner.nextTake(held, line.item(), 0, 64, 0).click();
+        check(restore.slot() == 0, "cancel returns held items to original source");
+        splitMenu.getSlot(0).set(stone.copy());
+        splitMenu.setCarried(ItemStack.EMPTY);
+        var returned = TransferAutomation.readView(splitMenu, size, keys);
+        split.batch.sent(restore, held, returned);
+        check(!split.canCommit(returned, true), "predicted cursor return is not enough to complete cancellation");
+        split.batch.confirm(restore, held, returned);
+        check(split.canCommit(returned, true) && split.moved(returned) == 0,
+                "cancel completes only after authoritative cursor restoration, booking no pickup");
     }
 
     private static ItemStack box(ItemStack... items) {

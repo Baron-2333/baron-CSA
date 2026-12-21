@@ -9,21 +9,22 @@ import org.jspecify.annotations.Nullable;
 
 /** Replaces only the plate and label color; input and narration stay with Button. */
 final class MenuButton extends Button {
+    private boolean selected;
+
+    static void markSelected(Button button) {
+        if (button instanceof MenuButton themed) themed.selected = true;
+        button.active = false;
+    }
     private MenuButton(Builder builder) {
         super(builder.x, builder.y, builder.width, builder.height, builder.label, builder.press, builder.narration);
         setTooltip(builder.tooltip);
     }
 
     @Override protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        MenuTheme.buttonPlate(g, getX(), getY(), getRight(), getBottom(), isActive(), isHovered(), isFocused(), getAlpha());
-        int color = MenuTheme.buttonText(isActive(), isHovered());
-        if (MenuTheme.textScale() == 1) {
-            var output = g.textRendererForWidget(this, GuiGraphicsExtractor.HoveredTextEffects.NONE);
-            extractScrollingStringOverContents(output, getMessage().copy().withColor(color & 0xFFFFFF), TEXT_MARGIN);
-        } else {
-            MenuTheme.buttonLabel(g, Minecraft.getInstance().font, getMessage(), getX(), getY(),
-                    getWidth(), getHeight(), color, getAlpha());
-        }
+        MenuTheme.buttonPlate(g, getX(), getY(), getRight(), getBottom(), isActive(), isHovered(), isFocused(), selected, getAlpha());
+        int color = MenuTheme.buttonText(isActive(), isHovered(), selected);
+        MenuTheme.buttonLabel(g, Minecraft.getInstance().font, getMessage(), getX(), getY(),
+                getWidth(), getHeight(), color, getAlpha());
     }
 
     // Vanilla exposes no button factory on Builder, so keep the same fluent API and override build().

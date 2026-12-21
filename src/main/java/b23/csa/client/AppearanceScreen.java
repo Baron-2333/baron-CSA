@@ -113,7 +113,9 @@ final class AppearanceScreen extends AppearanceScreenBase {
             int rgb = AppearanceConfig.color(hex);
             if (target == ColorTarget.THEME) theme = rgb;
             else accent = rgb;
-            dismissPicker();
+            target = null; drag = null; hexBox = null;
+            apply(false);
+            if (error) rebuildWidgets();
         } catch (IllegalArgumentException ignored) { /* Invalid hex has a visible hint; wait for correction. */ }
     }
 
@@ -150,10 +152,30 @@ final class AppearanceScreen extends AppearanceScreenBase {
         }).bounds(rect.x(), rect.y(), rect.width(), rect.height()).build());
     }
     private void slider(String key, int x, int y, int w, int min, int max, int selected, IntConsumer update) {
-        addRenderableWidget(new AbstractSliderButton(x, y, w, 14, Ui.tr(key, selected), (selected - min) / (double)(max - min)) {
+        var row = Layout.sliderRow(x, y, w);
+        var track = row.track();
+        addRenderableWidget(new AbstractSliderButton(track.x(), track.y(), track.width(), track.height(),
+                Ui.tr(key, selected), (selected - min) / (double)(max - min)) {
             private int percent() { return min + (int)Math.round(value * (max - min)); }
             @Override protected void updateMessage() { setMessage(Ui.tr(key, percent())); }
             @Override protected void applyValue() { update.accept(percent()); }
+            @Override public void extractWidgetRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
+                String message = getMessage().getString();
+                var label = row.label();
+                MenuTheme.sliderLabel(g, font, message, label);
+                int start = getX() + 4, end = getRight() - 4, cy = getY() + getHeight() / 2;
+                int stop = start + (int)Math.round(value * (end - start));
+                boolean light = MenuTheme.lightTheme();
+                int accent = MenuTheme.color(MenuTheme.BRASS);
+                g.fill(start, cy - 1, end, cy + 1, light ? 0xFF98A2AE : 0xFF5B5961);
+                if (stop > start) g.fill(start, cy - 1, stop, cy + 1, accent);
+                int rim = light ? 0xFF465261 : 0xFFE7D4B7;
+                int thumb = isFocused() || isHovered() ? accent : light ? 0xFFF1F4F8 : 0xFF33343A;
+                g.fill(stop - 3, cy - 4, stop + 3, cy + 4, rim);
+                g.fill(stop - 2, cy - 3, stop + 2, cy + 3, thumb);
+                if ((label.contains(mx, my) || isHovered()) && font.width(message) * MenuTheme.textScale() > label.width())
+                    MenuTheme.tooltip(g, getMessage(), mx, my);
+            }
         });
     }
 

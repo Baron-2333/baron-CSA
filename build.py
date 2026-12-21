@@ -77,6 +77,8 @@ def main():
                                 ("client.WarehouseItemViewTest", "inventory-view"),
                                 ("client.LayoutTest", "layout"),
                                 ("client.AppearanceTest", "appearance"),
+                                ("client.SmoothTextTest", "smooth-text"),
+                                ("client.LabelCacheTest", "label-cache"),
                                 ("client.AuditNoticeSettingsTest", "audit"),
                                 ("client.AuditIssuesTest", "audit-issues"),
                                 ("client.WarehouseStockTest", "warehouse-stock"),

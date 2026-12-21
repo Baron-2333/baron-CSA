@@ -22,6 +22,10 @@ public final class L10nTest {
         check(L10n.get("en_us", "items.remove_confirm", 3).contains("3"), "Removal confirmation formats selected count");
         check(L10n.get("zh_cn", "categories.label", "木头", 16).equals("木头 - 16种"), "Category label is name - count kinds");
         check(L10n.get("en_us", "categories.label", "Wood", 16).equals("Wood - 16 types"), "English category label");
+        check(L10n.get("zh_cn", "appearance.finish.translucent").equals("半透明")
+                && L10n.get("zh_cn", "appearance.finish.solid").equals("纯色"), "Two finish labels match the requested names");
+        check(!keys.contains("appearance.finish.metal") && !keys.contains("appearance.finish.matte")
+                && !keys.contains("appearance.finish.glass"), "Removed finish labels are not exposed");
         System.out.println("PASS: language selection and UI text tables");
     }
 

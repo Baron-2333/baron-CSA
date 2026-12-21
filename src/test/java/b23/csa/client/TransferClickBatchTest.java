@@ -32,7 +32,40 @@ public final class TransferClickBatchTest {
         missing.sent(place, halfway, after);
         missing.confirm(pick, halfway, after);
         check(missing.failed(), "Out-of-order receipt cannot confirm another click");
+        ordinaryOrderReceipts(before, after);
         System.out.println("PASS: click bursts require ordered authoritative slot and cursor snapshots");
+    }
+
+    private static void ordinaryOrderReceipts(View before, View after) {
+        var click = new Click(0, 0, Action.QUICK_MOVE);
+        var delayed = new TransferClickBatch();
+        delayed.sent(click, before, after);
+        for (int tick = 0; tick < 8; tick++) {
+            check(delayed.check(after, 10) == TransferClickBatch.Status.WAITING,
+                    "Ordinary order cannot book prediction after the former five-tick settle");
+        }
+        delayed.confirm(click, before, after);
+        check(delayed.check(after, 10) == TransferClickBatch.Status.READY,
+                "Delayed authoritative receipt permits accounting");
+        var noOp = new TransferClickBatch();
+        noOp.sent(click, before, after);
+        noOp.confirm(click, before, before);
+        check(noOp.check(after, 10) == TransferClickBatch.Status.FAILED,
+                "Full server output/no-op refuses predicted delivery");
+        var missing = new TransferClickBatch();
+        missing.sent(click, before, after);
+        for (int tick = 0; tick < 10; tick++) missing.check(after, 10);
+        check(missing.check(after, 10) == TransferClickBatch.Status.FAILED,
+                "Missing ordinary-order receipt times out without another click");
+        missing.confirm(click, before, after);
+        check(missing.check(after, 10) == TransferClickBatch.Status.FAILED,
+                "Late receipt cannot revive a timed-out order");
+        var stopped = new TransferClickBatch();
+        stopped.sent(click, before, after);
+        stopped.abandon();
+        stopped.confirm(click, before, after);
+        check(stopped.check(after, 10) == TransferClickBatch.Status.FAILED,
+                "Stopped run cannot be revived by a late receipt");
     }
     private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
 }

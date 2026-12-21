@@ -12,11 +12,11 @@ import java.util.Properties;
 
 /** Instance-local settings. Image names are content-addressed, never user supplied paths. */
 record AppearanceConfig(int theme, int accent, Finish finish, int ui, int text, int icons, int radius, String image) {
-    enum Finish { METAL, MATTE, GLASS }
-    static final int DEFAULT_THEME = 0x2B2A2B;
-    static final int DEFAULT_ACCENT = 0xD4AC66;
+    enum Finish { TRANSLUCENT, SOLID }
+    static final int DEFAULT_THEME = 0x457A4C;
+    static final int DEFAULT_ACCENT = 0x64B37C;
     static final int MAX_RADIUS = 20;
-    static final AppearanceConfig DEFAULT = new AppearanceConfig(DEFAULT_THEME, DEFAULT_ACCENT, Finish.METAL, 100, 100, 100, 0, "");
+    static final AppearanceConfig DEFAULT = new AppearanceConfig(DEFAULT_THEME, DEFAULT_ACCENT, Finish.TRANSLUCENT, 85, 80, 125, 5, "");
 
     AppearanceConfig {
         if ((theme & 0xFF000000) != 0 || (accent & 0xFF000000) != 0 || finish == null
@@ -36,14 +36,49 @@ record AppearanceConfig(int theme, int accent, Finish finish, int ui, int text, 
         return 299 * (rgb >> 16 & 255) + 587 * (rgb >> 8 & 255) + 114 * (rgb & 255) < 150_000;
     }
 
+    int buttonFace(boolean hovered) {
+        int panelWeight = hovered ? 10 : 22;
+        int result = 0xFF000000;
+        for (int shift = 0; shift < 24; shift += 8) {
+            result |= (((accent >> shift & 255) * (100 - panelWeight) + (theme >> shift & 255) * panelWeight) / 100) << shift;
+        }
+        return result;
+    }
+
+    int accentInk(int face) {
+        double luminance = luminance(face);
+        // Choose the foreground with the higher contrast against the actual button face.
+        double dark = (luminance + .05) / (luminance(0x242932) + .05);
+        double light = 1.05 / (luminance + .05);
+        return dark >= light ? 0xFF242932 : 0xFFFFFFFF;
+    }
+
+    private static double luminance(int rgb) {
+        return .2126 * linear(rgb >> 16 & 255) + .7152 * linear(rgb >> 8 & 255) + .0722 * linear(rgb & 255);
+    }
+
+    private static double linear(int channel) {
+        double s = channel / 255.0;
+        return s <= .04045 ? s / 12.92 : Math.pow((s + .055) / 1.055, 2.4);
+    }
+
     static AppearanceConfig load(Path file) throws IOException {
         var values = new Properties();
         try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             values.load(reader);
+            String finish = values.getProperty("finish", DEFAULT.finish().name());
+            boolean legacy = finish.equals("METAL") || finish.equals("MATTE") || finish.equals("GLASS");
+            Finish migrated = switch (finish) {
+                case "METAL", "MATTE" -> Finish.SOLID;
+                case "GLASS" -> Finish.TRANSLUCENT;
+                default -> Finish.valueOf(finish);
+            };
             return new AppearanceConfig(color(values.getProperty("theme", hex(DEFAULT_THEME))),
-                    color(values.getProperty("accent", hex(DEFAULT_ACCENT))), Finish.valueOf(values.getProperty("finish", "METAL")),
-                    Integer.parseInt(values.getProperty("ui", "100")), Integer.parseInt(values.getProperty("text", "100")),
-                    Integer.parseInt(values.getProperty("icons", "100")), Integer.parseInt(values.getProperty("radius", "0")),
+                    color(values.getProperty("accent", hex(DEFAULT_ACCENT))), migrated,
+                    Integer.parseInt(values.getProperty("ui", Integer.toString(DEFAULT.ui()))),
+                    Integer.parseInt(values.getProperty("text", Integer.toString(DEFAULT.text()))),
+                    Integer.parseInt(values.getProperty("icons", Integer.toString(DEFAULT.icons()))),
+                    Integer.parseInt(values.getProperty("radius", legacy ? "0" : Integer.toString(DEFAULT.radius()))),
                     values.getProperty("image", ""));
         } catch (NoSuchFileException | IllegalArgumentException ignored) { return DEFAULT; }
     }

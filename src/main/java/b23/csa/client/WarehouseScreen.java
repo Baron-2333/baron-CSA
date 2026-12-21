@@ -103,16 +103,17 @@ final class WarehouseScreen extends AppearanceScreenBase {
         if (!dataLoaded && tab != Tab.SETTINGS) load();
         int tabStep = sidebarTabStep();
         for (Tab destination : Tab.values()) {
-            button(Ui.tr(destination.key), x + 6, y + 12 + tabStep * destination.ordinal(), sidebar - 12,
-                    tabStep == 20 ? 16 : 20, () -> switchTab(destination)).active = destination != tab;
+            var nav = button(Ui.tr(destination.key), x + 6, y + 12 + tabStep * destination.ordinal(), sidebar - 12,
+                    tabStep == 20 ? 16 : 20, () -> switchTab(destination));
+            if (destination == tab) MenuButton.markSelected(nav);
         }
         button(Ui.tr("warehouse.close"), x + 6, footer, sidebar - 12, this::onClose);
         if (tab == Tab.SETTINGS) {
-            button(Ui.tr("appearance.title"), bodyX, y + 16, Math.min(bodyW, 170), () -> minecraft.gui.setScreen(
+            button(Ui.tr("appearance.title"), Layout.settingsAction(bodyX, y, bodyW, 0), () -> minecraft.gui.setScreen(
                     new AppearanceScreen(minecraft, valid, () -> reopen(Tab.SETTINGS))));
-            button(Ui.tr("audit.issues"), bodyX, y + 42, Math.min(bodyW, 170), () -> minecraft.gui.setScreen(
+            button(Ui.tr("audit.issues"), Layout.settingsAction(bodyX, y, bodyW, 1), () -> minecraft.gui.setScreen(
                     new AuditIssuesScreen(ChestAudit.issues(minecraft), valid, () -> reopen(Tab.SETTINGS))));
-            button(Ui.tr("audit.settings"), bodyX, y + 68, Math.min(bodyW, 170), () -> minecraft.gui.setScreen(
+            button(Ui.tr("audit.settings"), Layout.settingsAction(bodyX, y, bodyW, 2), () -> minecraft.gui.setScreen(
                     new AuditNoticeScreen(AuditNoticeHud.settings(minecraft), valid, () -> reopen(Tab.SETTINGS))));
             return;
         }
@@ -747,15 +748,13 @@ final class WarehouseScreen extends AppearanceScreenBase {
     @Override public void onClose() { minecraft.gui.setScreen(null); }
 
     @Override protected void drawMenu(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        MenuTheme.panel(g, x, y, x + w, y + h);
-        g.fill(x + 3, y + 9, x + sidebar, y + h - 10, MenuTheme.color(MenuTheme.SIDEBAR));
-        g.fill(x + sidebar, y + 9, x + sidebar + 1, y + h - 10, MenuTheme.color(MenuTheme.BRASS));
+        MenuTheme.panel(g, x, y, x + w, y + h, sidebar);
         if (tab == Tab.STOCK) {
             if (selected == null || readFailed) {
                 MenuTheme.caption(g, bodyX, y + 5, bodyX + orderLayout.stockWidth(), y + 18);
                 line(g, Ui.text(tab.key), bodyX + 9, y + 7, orderLayout.stockWidth() - 14, MenuTheme.BRASS);
             }
-        } else line(g, Ui.text(tab.key), bodyX, y + 10, bodyW, MenuTheme.TEXT);
+        } else line(g, Ui.text(tab.key), bodyX, tab == Tab.SETTINGS ? Layout.settingsTitleY(y) : y + 10, bodyW, MenuTheme.TEXT);
         if (tab != Tab.SETTINGS) {
             if (readFailed) line(g, Ui.text("categories.read_error"), bodyX, y + (tab == Tab.STOCK ? 47 : 30), bodyW, MenuTheme.ERROR);
             else if (selected == null) {
@@ -829,16 +828,16 @@ final class WarehouseScreen extends AppearanceScreenBase {
             var tile = Layout.stockTile(cellX, cellY, cellW, cellH, !compact, grouped, iconSize);
             int textWidth = cellW - 6;
             boolean highlighted = item.getKey().equals(editingItem);
-            MenuTheme.slot(g, cellX + 1, cellY + 1, cellX + cellW - 2, cellY + cellH - 2,
-                    highlighted ? MenuTheme.SELECTED : order.contains(item.getKey()) ? MenuTheme.ORDER_SLOT : MenuTheme.SLOT, highlighted);
+            int face = highlighted ? MenuTheme.SELECTED : order.contains(item.getKey()) ? MenuTheme.ORDER_SLOT : MenuTheme.SLOT;
+            MenuTheme.slot(g, cellX + 1, cellY + 1, cellX + cellW - 2, cellY + cellH - 2, face, highlighted);
             if (icon != null && !icon.isEmpty()) drawStockIcon(g, icon, tile.centerX(), tile.iconY(), iconSize);
             if (!compact) {
-                String shortName = MenuTheme.fit(font, label, textWidth * 4 / 3);
-                drawStockText(g, shortName, tile.centerX(), tile.nameY(), textWidth, MenuTheme.TEXT);
+                String shortName = SmoothText.fit(label, textWidth / (0.9f * MenuTheme.textScale()));
+                drawStockText(g, shortName, tile.centerX(), tile.nameY(), textWidth, MenuTheme.TEXT, face);
             }
-            if (grouped) drawStockText(g, amount.grouped(), tile.centerX(), tile.quantityY(), textWidth, MenuTheme.SUCCESS);
+            if (grouped) drawStockText(g, amount.grouped(), tile.centerX(), tile.quantityY(), textWidth, MenuTheme.SUCCESS, face);
             drawStockText(g, amount.total(), tile.centerX(), tile.totalY(), textWidth,
-                    grouped ? MenuTheme.MUTED : MenuTheme.SUCCESS);
+                    grouped ? MenuTheme.MUTED : MenuTheme.SUCCESS, face);
             if (mouseX >= cellX + 1 && mouseX < cellX + cellW - 2 && mouseY >= cellY + 1 && mouseY < cellY + cellH - 2) {
                 String limit = Ui.text(stackLimit <= 1 ? "dashboard.stock_unstackable" : "dashboard.stock_limit", stackLimit);
                 String summaryCount = grouped ? amount.grouped() + " · " + amount.total() : amount.total();
@@ -908,17 +907,12 @@ final class WarehouseScreen extends AppearanceScreenBase {
     }
 
     private void drawStockText(GuiGraphicsExtractor g, String text, float center, float top, int width, int color) {
-        int measured = font.width(text);
-        float scale = Math.min(0.75f * MenuTheme.textScale(), StockQuantity.fitScale(measured, width));
-        var pose = g.pose();
-        pose.pushMatrix();
-        try {
-            pose.translate(center - measured * scale / 2.0f, top + (8.0f - scale * font.lineHeight) / 2.0f);
-            pose.scale(scale, scale);
-            g.text(font, text, 0, 0, MenuTheme.color(color));
-        } finally {
-            pose.popMatrix();
-        }
+        drawStockText(g, text, center, top, width, color, MenuTheme.PANEL);
+    }
+
+    private void drawStockText(GuiGraphicsExtractor g, String text, float center, float top, int width, int color, int face) {
+        SmoothLabels.draw(g, text, center - width / 2f, top, width, 8,
+                MenuTheme.stockInk(color, face), true, 0.9f * MenuTheme.textScale());
     }
 
     private void line(GuiGraphicsExtractor g, String value, int bx, int by, int width, int color) {

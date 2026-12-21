@@ -16,6 +16,7 @@ final class Appearance {
     private static AppearanceConfig saved = AppearanceConfig.DEFAULT;
     private static AppearanceConfig view;
     private static ImageTexture savedTexture, previewTexture;
+    private static AppearanceImage.Picture savedPicture;
     private static AppearanceImage.Picture previewPicture;
     private record ImageTexture(Identifier id, int width, int height) {}
     private Appearance() {}
@@ -27,6 +28,7 @@ final class Appearance {
         if (file.equals(loaded)) return;
         loaded = file;
         saved = AppearanceConfig.DEFAULT;
+        savedPicture = null;
         clearPreview(mc);
         release(mc, savedTexture); savedTexture = null;
         try {
@@ -35,6 +37,7 @@ final class Appearance {
                 var picture = AppearanceImage.read(images().resolve(saved.image()));
                 if (!saved.image().equals(picture.name())) throw new IOException("Background data changed");
                 savedTexture = upload(mc, SAVED, picture);
+                savedPicture = picture;
             }
         } catch (IOException | RuntimeException e) { warn("Could not load appearance", e); }
     }
@@ -62,8 +65,10 @@ final class Appearance {
             release(mc, savedTexture);
             savedTexture = previewTexture;
             previewTexture = null;
+            savedPicture = picture;
         } else if (config.image().isEmpty()) {
             release(mc, savedTexture); savedTexture = null;
+            savedPicture = null;
         }
         saved = config;
         clearPreview(mc);
@@ -92,7 +97,11 @@ final class Appearance {
         return view == null ? savedTexture : view.image().isEmpty() ? null
                 : previewTexture != null ? previewTexture : savedTexture;
     }
-    static boolean hasBackground() { return backgroundTexture() != null; }
+    static java.awt.image.BufferedImage backgroundImage() {
+        if (current().image().isEmpty()) return null;
+        var picture = view != null && previewPicture != null ? previewPicture : savedPicture;
+        return picture == null ? null : picture.image();
+    }
 
     static boolean background(GuiGraphicsExtractor g, int x, int y, int right, int bottom) {
         var texture = backgroundTexture();

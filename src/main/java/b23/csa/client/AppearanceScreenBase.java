@@ -22,9 +22,16 @@ public abstract class AppearanceScreenBase extends Screen {
 
     protected abstract void initMenu();
 
+    // Background extraction happens outside the menu pose, so vanilla's virtual width
+    // would leave a partial-screen grey rectangle at non-default menu sizes.
+    @Override public final void extractBackground(GuiGraphicsExtractor g, int mx, int my, float delta) { }
+    @Override public final void extractTransparentBackground(GuiGraphicsExtractor g) { }
+
     @Override public final void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float delta) {
         var view = viewport;
         if (view == null) return;
+        SurfaceTextures.beginFrame(minecraft);
+        SmoothLabels.beginFrame(minecraft);
         float scale = (float)view.scale();
         var pose = g.pose();
         pose.pushMatrix();

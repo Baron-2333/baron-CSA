@@ -7,6 +7,21 @@ import java.util.List;
 public final class LayoutTest {
     private LayoutTest() {}
     public static void main(String[] args) throws Exception {
+        for (int width : List.of(92, 140, 286, 398)) {
+            var row = Layout.sliderRow(12, 20, width);
+            var label = row.label();
+            var track = row.track();
+            check(label.right() + 5 <= track.x(), "Slider handle travel must not cross the label");
+            check(track.width() >= 32 && track.right() == 12 + width, "Slider has usable travel and fits the row");
+        }
+        for (int scale : List.of(80, 100, 120)) {
+            int titleBottom = Layout.settingsTitleY(8) + (9 * scale + 99) / 100;
+            var first = Layout.settingsAction(84, 8, 224, 0);
+            check(first.y() >= titleBottom + 4, "Settings title needs a gap above the first button");
+            var buttons = List.of(first, Layout.settingsAction(84, 8, 224, 1), Layout.settingsAction(84, 8, 224, 2));
+            disjoint(buttons);
+            check(buttons.getLast().bottom() < 126, "Settings actions remain above the narrow footer");
+        }
         for (int width : List.of(240, 320, 640, 1280)) {
             for (int height : List.of(150, 170, 240, 480)) categoryToolbar(width, height);
         }

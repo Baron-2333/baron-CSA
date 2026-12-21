@@ -82,7 +82,6 @@ final class AuditNoticeScreen extends AppearanceScreenBase {
     }
 
     @Override protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(0, 0, width, height, 0x88000000 | (MenuTheme.BACKGROUND & 0xFFFFFF));
         MenuTheme.panel(graphics, panelX, panelY, panelX + panelW, panelY + 122);
         MenuTheme.centeredText(graphics, font, title, width / 2, panelY + 10, MenuTheme.TEXT);
         String hint = Ui.text(errorKey == null ? "audit.template_hint" : errorKey);
