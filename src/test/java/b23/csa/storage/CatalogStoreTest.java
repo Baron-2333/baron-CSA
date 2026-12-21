@@ -133,7 +133,131 @@ public final class CatalogStoreTest {
                 "Deleting a warehouse clears both ports");
         check(reopened.categories("仓库一").isEmpty() && reopened.chests("仓库一", "木板").isEmpty()
                 && reopened.categories("仓库二").size() == 1, "Other regions stay intact");
+        deleteCategoryRegression(root.resolve("delete-category"));
+        removeItemsRegression(root.resolve("remove-items"));
+        mixedStorageRegression(root.resolve("mixed"));
+        mixedConflictRegression(root.resolve("mixed-conflicts"));
         System.out.println("PASS: warehouse category catalog storage");
+    }
+
+    private static void deleteCategoryRegression(Path root) throws Exception {
+        var store = new CatalogStore(root);
+        for (String region : List.of("A", "B")) {
+            store.createCategory(region, "wood");
+            store.addItems(region, "wood", List.of("minecraft:oak_log"));
+        }
+        store.createCategory("A", "stone");
+        var chest = new CatalogStore.BoundChest(new ChestKey("minecraft:overworld", 2, 64, 2), "double_chest");
+        var alias = new ChestKey("minecraft:overworld", 3, 64, 2);
+        store.addChests("A", "wood", List.of(chest), List.of(alias));
+        var output = new CatalogStore.BoundChest(new ChestKey("minecraft:overworld", 5, 64, 2), "barrel");
+        store.setOutputChest("A", output);
+        boolean removed = store.deleteCategory("A", "wood");
+        var reopened = new CatalogStore(root);
+        check(removed && reopened.categories("A").equals(List.of(new CatalogStore.Category("stone", 0))), "Delete category and its rules persist");
+        check(reopened.chests("A", "wood").isEmpty() && !reopened.portScope("A").classified().contains(alias), "Delete releases category bindings and double aliases");
+        check(reopened.items("B", "wood").equals(List.of("minecraft:oak_log"))
+                && reopened.outputChest("A").orElseThrow().equals(output), "Delete preserves other warehouses and ports");
+        check(!reopened.deleteCategory("A", "wood"), "Repeat deletion is a no-op");
+        check(reopened.createCategory("A", "wood") && reopened.items("A", "wood").isEmpty(), "Deleted name can be recreated empty");
+    }
+
+    private static void removeItemsRegression(Path root) throws Exception {
+        var store = new CatalogStore(root);
+        store.createCategory("A", "wood");
+        store.createCategory("A", "stone");
+        store.addItems("A", "wood", List.of("minecraft:oak_log", "minecraft:birch_log", "minecraft:spruce_log"));
+        store.addItems("A", "stone", List.of("minecraft:oak_log"));
+        var chest = new CatalogStore.BoundChest(new ChestKey("minecraft:overworld", 1, 64, 1), "chest");
+        store.addChests("A", "wood", List.of(chest));
+        var method = CatalogStore.class.getMethod("removeItems", String.class, String.class, java.util.Collection.class);
+        check((int) method.invoke(store, "A", "wood", List.of("minecraft:birch_log", "minecraft:birch_log", "minecraft:air")) == 1,
+                "Removing duplicate selections counts actual entries only");
+        check(new CatalogStore(root).items("A", "wood").equals(List.of("minecraft:oak_log", "minecraft:spruce_log")),
+                "Removal persists and preserves remaining order");
+        check(store.items("A", "stone").equals(List.of("minecraft:oak_log")) && store.chests("A", "wood").equals(List.of(chest)),
+                "Removing category rules must preserve other categories and chest bindings");
+        Path file = root.resolve("b23-csa/catalog.properties");
+        var oldTime = java.nio.file.attribute.FileTime.fromMillis(123456000L);
+        Files.setLastModifiedTime(file, oldTime);
+        check((int) method.invoke(store, "A", "wood", List.of("minecraft:air")) == 0
+                && Files.getLastModifiedTime(file).equals(oldTime), "No-op removal must not write");
+        check((int) method.invoke(store, "A", "wood", List.of("minecraft:oak_log", "minecraft:spruce_log")) == 2
+                && store.categories("A").size() == 2 && store.items("A", "wood").isEmpty(), "Removing all rules retains category");
+    }
+
+    private static void mixedStorageRegression(Path root) throws Exception {
+        var store = new CatalogStore(root);
+        var read = CatalogStore.class.getMethod("mixedChests", String.class);
+        var add = CatalogStore.class.getMethod("addMixedChests", String.class, java.util.Collection.class, java.util.Collection.class);
+        var merge = CatalogStore.class.getMethod("warehouseStorageChests", String.class);
+        var remove = CatalogStore.class.getMethod("removeMixedChest", String.class, ChestKey.class);
+        check(read.invoke(store, "A").equals(List.of()) && !Files.exists(root), "Legacy saves have no explicit mixed bindings or read side effects");
+        var box = new CatalogStore.BoundChest(new ChestKey("minecraft:overworld", 1000, 64, 1), "double_chest");
+        var other = new ChestKey("minecraft:overworld", 1001, 64, 1);
+        check((int) add.invoke(store, "A", List.of(box), List.of(other)) == 1, "Explicit mixed chest can be outside warehouse bounds");
+        store = new CatalogStore(root);
+        check(read.invoke(store, "A").equals(List.of(box)) && read.invoke(store, "B").equals(List.of()), "Mixed roles persist per warehouse");
+        check(merge.invoke(store, "A").equals(List.of(box)) && store.warehouseChests("A").isEmpty(), "Storage snapshot includes mixed without classifying it");
+        Path mixed = root.resolve("b23-csa/mixed-chests.properties");
+        var time = java.nio.file.attribute.FileTime.fromMillis(123456000L);
+        Files.setLastModifiedTime(mixed, time);
+        check((int) add.invoke(store, "A", List.of(box), List.of(other)) == 0 && Files.getLastModifiedTime(mixed).equals(time), "Duplicate mixed addition is no-op");
+        check(store.addMixedChests("A", List.of(box)) == 0 && Files.getLastModifiedTime(mixed).equals(time),
+                "Re-adding the same mixed chest without alias information preserves stored aliases");
+        var split = new CatalogStore.BoundChest(other, "chest");
+        var persisted = new CatalogStore(root);
+        rejects(() -> persisted.addMixedChests("A", List.of(split)), "A newly separate half cannot silently replace a stored double binding");
+        check(persisted.mixedChests("A").equals(List.of(box)), "Conflicting same-role rebind keeps original binding");
+        check((boolean) remove.invoke(store, "A", other) && read.invoke(store, "A").equals(List.of())
+                && !(boolean) remove.invoke(store, "A", box.key()), "Removing either persisted double chest half removes only role");
+        check((int) add.invoke(store, "A", List.of(box), List.of(other)) == 1 && store.deleteRegion("A")
+                && read.invoke(new CatalogStore(root), "A").equals(List.of()), "Warehouse deletion cleans mixed storage");
+    }
+
+    private static void mixedConflictRegression(Path root) throws Exception {
+        var store = new CatalogStore(root);
+        var box = new CatalogStore.BoundChest(new ChestKey("minecraft:overworld", 40, 64, 0), "double_chest");
+        var half = new ChestKey("minecraft:overworld", 41, 64, 0);
+        var single = new CatalogStore.BoundChest(half, "chest");
+        store.createCategory("A", "wood");
+        store.createCategory("B", "wood");
+        store.addMixedChests("A", List.of(box), List.of(half));
+        var reopened = new CatalogStore(root);
+        rejects(() -> reopened.setInputChest("B", single), "Persisted mixed half cannot become input");
+        rejects(() -> reopened.setOutputChest("A", single), "Persisted mixed half cannot become output");
+        rejects(() -> reopened.addChests("B", "wood", List.of(single)), "Persisted mixed half cannot be classified");
+        rejects(() -> reopened.addMixedChests("B", List.of(single)), "Mixed ownership cannot cross warehouses");
+        check(reopened.mixedChests("A").equals(List.of(box)) && reopened.mixedChests("B").isEmpty()
+                && reopened.inputChest("B").isEmpty() && reopened.outputChest("A").isEmpty()
+                && reopened.chests("B", "wood").isEmpty(), "Conflicts never silently unbind existing roles");
+        check(reopened.portScope("B").mixedStorageReserved().containsAll(List.of(box.key(), half))
+                && !reopened.portScope("A").mixedStorageReserved().contains(box.key()), "Foreign explicit mixed aliases are reserved, own mixed is available");
+        reopened.removeMixedChest("A", half);
+        for (String role : List.of("input", "output", "category")) {
+            var roleRoot = root.resolve(role);
+            var owner = new CatalogStore(roleRoot);
+            owner.createCategory("B", "wood");
+            if (role.equals("input")) owner.setInputChest("B", box, List.of(half));
+            else if (role.equals("output")) owner.setOutputChest("B", box, List.of(half));
+            else owner.addChests("B", "wood", List.of(box), List.of(half));
+            var persisted = new CatalogStore(roleRoot);
+            rejects(() -> persisted.addMixedChests("A", List.of(single)), "Persisted " + role + " half cannot become mixed");
+            check(persisted.mixedChests("A").isEmpty(), "Rejected mixed addition is not persisted");
+            persisted.deleteRegion("B");
+            check(persisted.addMixedChests("A", List.of(single)) == 1, "Deleting warehouse retires " + role + " aliases");
+        }
+        var port = new CatalogStore.BoundChest(new ChestKey("minecraft:overworld", 50, 64, 0), "barrel");
+        reopened.setOutputChest("B", port);
+        rejects(() -> reopened.addMixedChests("A", List.of(single, port)), "Mixed batch rejects atomically");
+        check(reopened.mixedChests("A").isEmpty(), "No partial mixed writes on batch conflict");
+    }
+
+    @FunctionalInterface private interface IoAction { void run() throws Exception; }
+    private static void rejects(IoAction action, String message) throws Exception {
+        boolean rejected = false;
+        try { action.run(); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, message);
     }
 
     private static void check(boolean condition, String message) {

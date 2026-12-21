@@ -63,24 +63,44 @@ final class Pinyin {
         return Map.copyOf(map);
     }
 
+    // Single-character transliteration cannot resolve these Minecraft-name pronunciations.
+    private static final Map<String, String> PHRASES = Map.of(
+            "重生", "chong sheng", "音乐", "yin yue", "快乐", "kuai le",
+            "闪长岩", "shan chang yan");
+    private static final Map<Integer, String> CORRECTIONS = Map.of(
+            (int) '地', "di", (int) '绿', "lv", (int) '长', "chang",
+            (int) '钻', "zuan", (int) '溅', "jian", (int) '镐', "hao");
+
     /** Pinyin syllables joined together, with ASCII letters and digits kept in lower case. */
     static String syllables(String text) {
+        return String.join("", words(text));
+    }
+
+    /** First letter of each contextual syllable, used for initials search. */
+    static String initials(String text) {
         var out = new StringBuilder();
-        text.codePoints().forEach(cp -> {
-            String value = TABLE.get(cp);
-            if (value != null) out.append(value);
-            else if (cp < 0x80 && Character.isLetterOrDigit(cp)) out.append(Character.toLowerCase((char) cp));
-        });
+        for (String value : words(text)) if (!value.isEmpty()) out.append(value.charAt(0));
         return out.toString();
     }
 
-    /** First letter of each Hanzi syllable, used for initials search. */
-    static String initials(String text) {
-        var out = new StringBuilder();
-        text.codePoints().forEach(cp -> {
-            String value = TABLE.get(cp);
-            if (value != null && !value.isEmpty()) out.append(value.charAt(0));
-        });
-        return out.toString();
+    private static java.util.List<String> words(String text) {
+        var out = new java.util.ArrayList<String>();
+        for (int i = 0; i < text.length();) {
+            String phrase = null;
+            for (String candidate : PHRASES.keySet()) {
+                if (text.startsWith(candidate, i)) { phrase = candidate; break; }
+            }
+            if (phrase != null) {
+                out.addAll(java.util.List.of(PHRASES.get(phrase).split(" ")));
+                i += phrase.length();
+                continue;
+            }
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            String value = CORRECTIONS.getOrDefault(cp, TABLE.get(cp));
+            if (value != null) out.add(value);
+            else if (cp < 0x80 && Character.isLetterOrDigit(cp)) out.add(String.valueOf(Character.toLowerCase((char) cp)));
+        }
+        return out;
     }
 }

@@ -10,11 +10,10 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
-final class ItemPickerScreen extends Screen {
+final class ItemPickerScreen extends AppearanceScreenBase {
     private static final int CELL_HEIGHT = 22;
     private final CatalogStore catalog;
     private final String region;
@@ -49,7 +48,7 @@ final class ItemPickerScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    protected void initMenu() {
         var frame = Layout.frame(width, height);
         left = frame.left() + 12;
         inner = Math.max(160, frame.width() - 24);
@@ -137,8 +136,8 @@ final class ItemPickerScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) return true;
+    protected boolean menuClick(MouseButtonEvent event, boolean doubleClick) {
+        if (super.menuClick(event, doubleClick)) return true;
         if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
         int first = page * pageSize;
         for (int i = 0; i < pageSize && first + i < filtered.size(); i++) {
@@ -157,17 +156,17 @@ final class ItemPickerScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footerRow + 26);
-        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
+        MenuTheme.centeredText(graphics, font, title, width / 2, top + 9, MenuTheme.TEXT);
         line(graphics, Ui.text("categories.region", region) + " · " + category, top + (compact ? 20 : 24), MenuTheme.MUTED);
         int first = page * pageSize;
         String errorText = error.getString();
         String count = Ui.text("picker.count", filtered.size(), selected.size(), page + 1, pages());
-        graphics.text(font, font.plainSubstrByWidth(errorText.isEmpty() ? count : errorText, inner), left, countY,
+        MenuTheme.text(graphics, font, MenuTheme.fit(font, errorText.isEmpty() ? count : errorText, inner), left, countY,
                 errorText.isEmpty() ? MenuTheme.MUTED : MenuTheme.ERROR);
         if (filtered.isEmpty() && gridTop + font.lineHeight + 4 < addRow) {
-            graphics.centeredText(font, Ui.tr("picker.empty"), width / 2, gridTop + 4, MenuTheme.MUTED);
+            MenuTheme.centeredText(graphics, font, Ui.tr("picker.empty"), width / 2, gridTop + 4, MenuTheme.MUTED);
         }
         for (int i = 0; i < pageSize && first + i < filtered.size(); i++) {
             int col = i % cols;
@@ -181,21 +180,21 @@ final class ItemPickerScreen extends Screen {
             int face = picked ? MenuTheme.SELECTED : (row & 1) == 0 ? MenuTheme.SLOT : MenuTheme.SIDEBAR;
             MenuTheme.slot(graphics, x + 1, y, x + cellW - 2, y + CELL_HEIGHT - 2, face, picked || (hover && !inCategory));
             var stack = ItemCatalog.stack(entry.id());
-            if (stack != null && !stack.isEmpty()) graphics.item(stack, x + 4, y + 2);
+            if (stack != null && !stack.isEmpty()) MenuTheme.item(graphics, stack, x + 4, y + 2);
             String name = ItemCatalog.displayName(entry.id());
             int color = inCategory ? MenuTheme.MUTED : MenuTheme.TEXT;
-            graphics.text(font, font.plainSubstrByWidth(name, cellW - 28), x + 24, y + 6, color);
+            MenuTheme.text(graphics, font, MenuTheme.fit(font, name, cellW - MenuTheme.itemLabelOffset() - 4), x + MenuTheme.itemLabelOffset(), y + 6, color);
             if (hover) {
                 String suffix = inCategory ? " (" + Ui.text("picker.mark_added") + ")" : "";
-                graphics.setTooltipForNextFrame(Component.literal(
+                MenuTheme.tooltip(graphics, Component.literal(
                         entry.zh() + " / " + entry.en() + " — " + entry.id() + suffix), mouseX, mouseY);
             }
         }
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+        super.drawMenu(graphics, mouseX, mouseY, partialTick);
     }
 
     private void line(GuiGraphicsExtractor graphics, String value, int y, int color) {
-        graphics.text(font, font.plainSubstrByWidth(value, inner), left, y, color);
+        MenuTheme.text(graphics, font, MenuTheme.fit(font, value, inner), left, y, color);
     }
 
     private int pages() { return filtered.isEmpty() || pageSize == 0 ? 1 : 1 + (filtered.size() - 1) / pageSize; }

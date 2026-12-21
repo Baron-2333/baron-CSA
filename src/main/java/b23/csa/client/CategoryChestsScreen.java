@@ -7,10 +7,9 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-final class CategoryChestsScreen extends Screen {
+final class CategoryChestsScreen extends AppearanceScreenBase {
     private static final int ROW_HEIGHT = 24;
     private final CatalogStore catalog;
     private final String region;
@@ -42,7 +41,7 @@ final class CategoryChestsScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    protected void initMenu() {
         var frame = Layout.frame(width, height);
         left = frame.left() + 12;
         inner = Math.max(160, frame.width() - 24);
@@ -126,9 +125,9 @@ final class CategoryChestsScreen extends Screen {
     @Override public void onClose() { if (valid.getAsBoolean()) back.run(); else minecraft.gui.setScreen(null); }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
-        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
+        MenuTheme.centeredText(graphics, font, title, width / 2, top + 9, MenuTheme.TEXT);
         line(graphics, Ui.text("categories.region", region) + " · " + category, top + 24, MenuTheme.MUTED);
         line(graphics, Ui.text("chests.unbind_hint"), top + 42, MenuTheme.MUTED);
         String summary = status.getString();
@@ -145,13 +144,13 @@ final class CategoryChestsScreen extends Screen {
                     : Ui.text("dashboard.box_total", amount);
             MenuTheme.slot(graphics, left, y, left + inner, y + ROW_HEIGHT - 2,
                     (i & 1) == 0 ? MenuTheme.SLOT : MenuTheme.SIDEBAR, false);
-            graphics.text(font, font.plainSubstrByWidth(position, inner - 79), left + 5, y + 2, MenuTheme.TEXT);
-            graphics.text(font, font.plainSubstrByWidth(count, inner - 79), left + 5, y + 12, MenuTheme.SUCCESS);
+            MenuTheme.text(graphics, font, MenuTheme.fit(font, position, inner - 79), left + 5, y + 2, MenuTheme.TEXT);
+            MenuTheme.text(graphics, font, MenuTheme.fit(font, count, inner - 79), left + 5, y + 12, MenuTheme.SUCCESS);
             if (mouseX >= left && mouseX < left + inner - 73 && mouseY >= y && mouseY < y + ROW_HEIGHT - 2) {
-                graphics.setTooltipForNextFrame(Component.literal(position + " · " + count), mouseX, mouseY);
+                MenuTheme.tooltip(graphics, Component.literal(position + " · " + count), mouseX, mouseY);
             }
         }
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+        super.drawMenu(graphics, mouseX, mouseY, partialTick);
     }
 
     private static String position(CatalogStore.BoundChest chest) {
@@ -160,6 +159,6 @@ final class CategoryChestsScreen extends Screen {
     }
 
     private void line(GuiGraphicsExtractor graphics, String value, int y, int color) {
-        graphics.text(font, font.plainSubstrByWidth(value, inner), left, y, color);
+        MenuTheme.text(graphics, font, MenuTheme.fit(font, value, inner), left, y, color);
     }
 }

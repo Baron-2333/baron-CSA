@@ -7,11 +7,10 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
-final class RegionCategoriesScreen extends Screen {
+final class RegionCategoriesScreen extends AppearanceScreenBase {
     private final CatalogStore catalog;
     private final String region;
     private final BooleanSupplier valid;
@@ -38,7 +37,7 @@ final class RegionCategoriesScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    protected void initMenu() {
         var frame = Layout.frame(width, height);
         left = frame.left() + 12;
         inner = Math.max(160, frame.width() - 24);
@@ -65,12 +64,17 @@ final class RegionCategoriesScreen extends Screen {
             input.setResponder(value -> { name = value; confirm.active = BindingPanel.validCategory(value); });
             setInitialFocus(input);
         } else {
-            button("categories.create", left, top + 38, Math.min(152, inner), () -> {
+            var actions = Layout.categoryActions(left, top + 38, inner, 2);
+            button("categories.create", actions.get(0).x(), top + 38, actions.get(0).width(), () -> {
                 naming = true;
                 status = Component.empty();
                 statusColor = MenuTheme.MUTED;
                 rebuildWidgets();
             });
+            button("categories.delete", actions.get(1).x(), top + 38, actions.get(1).width(), () ->
+                    minecraft.gui.setScreen(new CategoryDeleteScreen(catalog, region, valid, () ->
+                            minecraft.gui.setScreen(new RegionCategoriesScreen(catalog, region, valid, back,
+                                    Component.empty(), MenuTheme.MUTED))))).active = !entries.isEmpty();
             int nav = Math.min(70, (inner - 84) / 2);
             previous = button("region.previous", left, footer, nav, () -> { page--; updateNavigation(); });
             next = button("region.next", left + nav + 4, footer, nav, () -> { page++; updateNavigation(); });
@@ -80,7 +84,8 @@ final class RegionCategoriesScreen extends Screen {
     }
 
     private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(MenuTheme.button(Ui.tr(key), ignored -> {
+        return addRenderableWidget(MenuTheme.button(Ui.tr(key), source -> {
+            if (minecraft.gui.screen() != this || !children().contains(source)) return;
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
         }).bounds(x, y, w, 20).build());
@@ -136,8 +141,8 @@ final class RegionCategoriesScreen extends Screen {
     @Override public void onClose() { if (valid.getAsBoolean()) back.run(); else minecraft.gui.setScreen(null); }
 
     @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) return true;
+    protected boolean menuClick(MouseButtonEvent event, boolean doubleClick) {
+        if (super.menuClick(event, doubleClick)) return true;
         if (naming || event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
         int first = page * cards.pageSize();
         for (int i = 0; i < cards.pageSize() && first + i < entries.size(); i++) {
@@ -158,9 +163,9 @@ final class RegionCategoriesScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
-        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
+        MenuTheme.centeredText(graphics, font, title, width / 2, top + 9, MenuTheme.TEXT);
         line(graphics, Ui.text("categories.region", region), top + 24, MenuTheme.MUTED);
         if (naming) {
             line(graphics, status.getString(), nameInputY + 52, statusColor);
@@ -177,18 +182,17 @@ final class RegionCategoriesScreen extends Screen {
                 var entry = entries.get(first + i);
                 boolean hover = tile.contains(mouseX, mouseY);
                 MenuTheme.slot(graphics, tile.x(), tile.y(), tile.right(), tile.bottom(), hover ? MenuTheme.SELECTED : MenuTheme.SLOT, hover);
-                graphics.text(font, font.plainSubstrByWidth(entry.name(), tile.width() - 12), tile.x() + 6, tile.y() + 1, MenuTheme.TEXT);
-                String count = Ui.text("categories.items_count", entry.itemCount());
-                graphics.text(font, font.plainSubstrByWidth(count, tile.width() - 12), tile.x() + 6, tile.y() + 10, MenuTheme.MUTED);
+                String label = Ui.text("categories.label", entry.name(), entry.itemCount());
+                MenuTheme.text(graphics, font, MenuTheme.fit(font, label, tile.width() - 12), tile.x() + 6, tile.y() + 6, MenuTheme.TEXT);
                 if (hover) {
-                    graphics.setTooltipForNextFrame(Component.literal(entry.name() + " — " + entry.itemCount()), mouseX, mouseY);
+                    MenuTheme.tooltip(graphics, Component.literal(label), mouseX, mouseY);
                 }
             }
         }
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+        super.drawMenu(graphics, mouseX, mouseY, partialTick);
     }
 
     private void line(GuiGraphicsExtractor graphics, String value, int y, int color) {
-        graphics.text(font, font.plainSubstrByWidth(value, inner), left, y, color);
+        MenuTheme.text(graphics, font, MenuTheme.fit(font, value, inner), left, y, color);
     }
 }

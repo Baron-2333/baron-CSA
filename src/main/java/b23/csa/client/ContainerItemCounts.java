@@ -22,10 +22,12 @@ final class ContainerItemCounts {
         return key == null ? null : key.toString();
     }
 
-    private static Stream<ItemStack> contents(ItemStack stack) {
-        if (!(stack.getItem() instanceof BlockItem block) || !(block.getBlock() instanceof ShulkerBoxBlock)) {
-            return Stream.empty();
-        }
+    static boolean isShulker(ItemStack stack) {
+        return stack.getItem() instanceof BlockItem block && block.getBlock() instanceof ShulkerBoxBlock;
+    }
+
+    static Stream<ItemStack> contents(ItemStack stack) {
+        if (!isShulker(stack)) return Stream.empty();
         var contents = stack.get(DataComponents.CONTAINER);
         return contents == null ? Stream.empty() : contents.nonEmptyItemCopyStream();
     }

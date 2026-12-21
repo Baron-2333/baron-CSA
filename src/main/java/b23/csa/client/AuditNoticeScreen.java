@@ -7,7 +7,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 
-final class AuditNoticeScreen extends Screen {
+final class AuditNoticeScreen extends AppearanceScreenBase {
     private final BooleanSupplier valid;
     private final Runnable back;
     private AuditNoticeSettings draft;
@@ -23,7 +23,7 @@ final class AuditNoticeScreen extends Screen {
         this.back = back;
     }
 
-    @Override protected void init() {
+    @Override protected void initMenu() {
         panelW = Math.min(380, width - 12);
         panelX = (width - panelW) / 2;
         panelY = Math.max(4, (height - 122) / 2);
@@ -81,14 +81,14 @@ final class AuditNoticeScreen extends Screen {
         else minecraft.gui.setScreen(null);
     }
 
-    @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    @Override protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(0, 0, width, height, 0x88000000 | (MenuTheme.BACKGROUND & 0xFFFFFF));
         MenuTheme.panel(graphics, panelX, panelY, panelX + panelW, panelY + 122);
-        graphics.centeredText(font, title, width / 2, panelY + 10, MenuTheme.TEXT);
+        MenuTheme.centeredText(graphics, font, title, width / 2, panelY + 10, MenuTheme.TEXT);
         String hint = Ui.text(errorKey == null ? "audit.template_hint" : errorKey);
-        graphics.text(font, font.plainSubstrByWidth(hint, panelW - 16), panelX + 8, panelY + 51,
+        MenuTheme.text(graphics, font, MenuTheme.fit(font, hint, panelW - 16), panelX + 8, panelY + 51,
                 errorKey == null ? MenuTheme.MUTED : MenuTheme.ERROR);
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+        super.drawMenu(graphics, mouseX, mouseY, partialTick);
     }
 
     private final class PlacementScreen extends Screen {

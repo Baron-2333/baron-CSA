@@ -1,5 +1,6 @@
 package b23.csa.client;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
@@ -15,9 +16,14 @@ final class MenuButton extends Button {
 
     @Override protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
         MenuTheme.buttonPlate(g, getX(), getY(), getRight(), getBottom(), isActive(), isHovered(), isFocused(), getAlpha());
-        var output = g.textRendererForWidget(this, GuiGraphicsExtractor.HoveredTextEffects.NONE);
-        int color = isActive() ? MenuTheme.TEXT : MenuTheme.MUTED;
-        extractScrollingStringOverContents(output, getMessage().copy().withColor(color & 0xFFFFFF), TEXT_MARGIN);
+        int color = MenuTheme.buttonText(isActive(), isHovered());
+        if (MenuTheme.textScale() == 1) {
+            var output = g.textRendererForWidget(this, GuiGraphicsExtractor.HoveredTextEffects.NONE);
+            extractScrollingStringOverContents(output, getMessage().copy().withColor(color & 0xFFFFFF), TEXT_MARGIN);
+        } else {
+            MenuTheme.buttonLabel(g, Minecraft.getInstance().font, getMessage(), getX(), getY(),
+                    getWidth(), getHeight(), color, getAlpha());
+        }
     }
 
     // Vanilla exposes no button factory on Builder, so keep the same fluent API and override build().

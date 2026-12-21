@@ -7,8 +7,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.ToIntFunction;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
 
 /** Plans wrong-category transfers against shared destination capacity, without touching any slots. */
 final class WarehouseSort {
@@ -16,6 +17,8 @@ final class WarehouseSort {
     record Box(ChestKey key, String category, Map<String, Integer> stock, WarehouseOrder.OutputRoom room) {}
     record Move(ChestKey from, ChestKey to, List<WarehouseOrder.Line> items) {}
     record Plan(List<Move> moves, long left) {}
+    /** Rules use base IDs; a filled shulker requires every contained ID to have the same unique owner. */
+    record RuleItems(Set<String> ids, boolean requireCategory) {}
     private record Pair(ChestKey from, ChestKey to) {}
 
     static Plan plan(List<Box> boxes, Map<String, Set<String>> rules, ToIntFunction<String> limit) {
@@ -24,17 +27,28 @@ final class WarehouseSort {
 
     static Plan plan(List<Box> boxes, Map<String, Set<String>> rules, ToIntFunction<String> limit,
                      BiPredicate<ChestKey, ChestKey> eligible) {
-        return allocate(boxes, boxes, false, rules, limit, eligible);
+        return plan(boxes, rules, limit, eligible, item -> new RuleItems(Set.of(item), false));
+    }
+
+    static Plan plan(List<Box> boxes, Map<String, Set<String>> rules, ToIntFunction<String> limit,
+                     BiPredicate<ChestKey, ChestKey> eligible, Function<String, RuleItems> ruleItems) {
+        return allocate(boxes, boxes, false, rules, limit, eligible, ruleItems);
     }
 
     static Plan intake(Box input, List<Box> destinations, Map<String, Set<String>> rules,
                        ToIntFunction<String> limit, BiPredicate<ChestKey, ChestKey> eligible) {
-        return allocate(List.of(input), destinations, true, rules, limit, eligible);
+        return intake(input, destinations, rules, limit, eligible, item -> new RuleItems(Set.of(item), false));
+    }
+
+    static Plan intake(Box input, List<Box> destinations, Map<String, Set<String>> rules,
+                       ToIntFunction<String> limit, BiPredicate<ChestKey, ChestKey> eligible,
+                       Function<String, RuleItems> ruleItems) {
+        return allocate(List.of(input), destinations, true, rules, limit, eligible, ruleItems);
     }
 
     private static Plan allocate(List<Box> sources, List<Box> destinations, boolean intake,
                                  Map<String, Set<String>> rules, ToIntFunction<String> limit,
-                                 BiPredicate<ChestKey, ChestKey> eligible) {
+                                 BiPredicate<ChestKey, ChestKey> eligible, Function<String, RuleItems> ruleItems) {
         var owner = new HashMap<String, String>();
         var ambiguous = new java.util.HashSet<String>();
         rules.forEach((category, items) -> items.forEach(item -> {
@@ -49,11 +63,15 @@ final class WarehouseSort {
             if (source.room() == null) continue;
             for (var stack : new java.util.TreeMap<>(source.stock()).entrySet()) {
                 var item = stack.getKey();
-                var target = owner.get(item);
-                if (!intake && (source.category() == null ? target == null
-                        : rules.getOrDefault(source.category(), Set.of()).contains(item))) continue;
+                var match = ruleItems.apply(item);
+                var ids = match.ids();
+                var first = ids.iterator().next();
+                var target = owner.get(first);
+                if (!intake && (source.category() == null ? ids.stream().noneMatch(owner::containsKey)
+                        : rules.getOrDefault(source.category(), Set.of()).containsAll(ids))) continue;
                 int remaining = stack.getValue();
-                if (!ambiguous.contains(item)) {
+                if ((!match.requireCategory() || target != null) && ids.stream().noneMatch(ambiguous::contains)
+                        && ids.stream().allMatch(id -> java.util.Objects.equals(target, owner.get(id)))) {
                     int stackLimit = limit.applyAsInt(item);
                     // Search every eligible destination's compatible stacks before reserving any new slot.
                     for (int pass = 0; pass < 2 && remaining > 0; pass++) {

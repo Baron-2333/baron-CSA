@@ -11,13 +11,12 @@ import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 
 /** Root warehouse panel: the three pages share a sidebar and selected warehouse. */
-final class WarehouseScreen extends Screen {
+final class WarehouseScreen extends AppearanceScreenBase {
     private enum Tab {
         STOCK("dashboard.stock"), CATEGORIES("dashboard.categories"), SETTINGS("dashboard.settings");
         final String key;
@@ -30,6 +29,8 @@ final class WarehouseScreen extends Screen {
     private List<WarehouseRegions.Entry> regions = List.of();
     private List<CatalogStore.Category> categories = List.of();
     private List<CatalogStore.BoundChest> bindings = List.of();
+    private List<CatalogStore.BoundChest> explicitMixed = List.of();
+    private CatalogStore.PortScope warehousePorts = new CatalogStore.PortScope(java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), java.util.Set.of());
     private CatalogStore.BoundChest outputChest;
     private CatalogStore.BoundChest inputChest;
     private java.util.Set<b23.csa.storage.ChestKey> reservedInputs = java.util.Set.of();
@@ -60,6 +61,10 @@ final class WarehouseScreen extends Screen {
     private String sortStatus = "";
     private long orderCheck;
     private Map<String, Long> orderAvailability = Map.of();
+    private String stockQuery = "";
+    private boolean stockCountDescending;
+    private EditBox stockSearch;
+    private Button stockSort, stockPrevious, stockNext;
 
     WarehouseScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, String selected) {
         this(store, catalog, valid, selected, Tab.STOCK);
@@ -74,7 +79,7 @@ final class WarehouseScreen extends Screen {
         this.tab = tab;
     }
 
-    @Override protected void init() {
+    @Override protected void initMenu() {
         if (!valid.getAsBoolean()) return;
         var frame = Layout.frame(width, height);
         x = frame.left(); y = frame.top(); w = frame.width(); h = frame.height();
@@ -91,6 +96,10 @@ final class WarehouseScreen extends Screen {
         deleteButton = null;
         orderConfirm = null;
         quantityBox = null;
+        stockSearch = null;
+        stockSort = null;
+        stockPrevious = null;
+        stockNext = null;
         if (!dataLoaded && tab != Tab.SETTINGS) load();
         int tabStep = sidebarTabStep();
         for (Tab destination : Tab.values()) {
@@ -99,6 +108,8 @@ final class WarehouseScreen extends Screen {
         }
         button(Ui.tr("warehouse.close"), x + 6, footer, sidebar - 12, this::onClose);
         if (tab == Tab.SETTINGS) {
+            button(Ui.tr("appearance.title"), bodyX, y + 16, Math.min(bodyW, 170), () -> minecraft.gui.setScreen(
+                    new AppearanceScreen(minecraft, valid, () -> reopen(Tab.SETTINGS))));
             button(Ui.tr("audit.issues"), bodyX, y + 42, Math.min(bodyW, 170), () -> minecraft.gui.setScreen(
                     new AuditIssuesScreen(ChestAudit.issues(minecraft), valid, () -> reopen(Tab.SETTINGS))));
             button(Ui.tr("audit.settings"), bodyX, y + 68, Math.min(bodyW, 170), () -> minecraft.gui.setScreen(
@@ -113,6 +124,9 @@ final class WarehouseScreen extends Screen {
             return;
         }
         if (tab == Tab.STOCK) {
+            addStockBrowser();
+            button(Ui.tr("mixed.title"), Layout.mixedControl(x, y, sidebar, footer), () ->
+                    MixedChestsScreen.open(minecraft, catalog, selected, valid, this::reloadPorts));
             button(Component.literal("‹"), stockControls.previous(), () -> select(-1)).active = regions.size() > 1;
             button(Component.literal("›"), stockControls.next(), () -> select(1)).active = regions.size() > 1;
             button(Ui.tr("region.create"), stockControls.create(), this::newWarehouse);
@@ -123,22 +137,23 @@ final class WarehouseScreen extends Screen {
             sort.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Ui.tr("sort.tooltip")));
             addOrderControls();
         } else {
-            int controlsY = y + (Layout.compact(h) ? 28 : 34);
-            int createW = Math.min(112, bodyW - 64);
-            button(Component.literal("‹"), bodyX, controlsY, 28, () -> select(-1)).active = regions.size() > 1;
-            button(Component.literal("›"), bodyX + 30, controlsY, 28, () -> select(1)).active = regions.size() > 1;
-            button(Ui.tr("region.create"), bodyX + bodyW - createW, controlsY, createW, this::newWarehouse);
+            var toolbar = Layout.categoryToolbar(bodyX, y, bodyW, h);
+            button(Component.literal("‹"), toolbar.previous(), () -> select(-1)).active = regions.size() > 1;
+            button(Component.literal("›"), toolbar.next(), () -> select(1)).active = regions.size() > 1;
+            button(Ui.tr("region.create"), toolbar.newWarehouse(), this::newWarehouse);
             if (naming) {
                 addCategoryForm();
                 return;
             }
-            int categoryY = y + (Layout.compact(h) ? 50 : 59);
-            int half = Math.min(112, (bodyW - 4) / 2);
-            button(Ui.tr("categories.create"), bodyX, categoryY, half, () -> {
+            button(Ui.tr("categories.create"), toolbar.newCategory(), () -> {
                 naming = true; status = ""; cancelDelete(); rebuildWidgets();
             });
+            button(Ui.tr("categories.delete"), toolbar.deleteCategory(), () -> {
+                cancelDelete();
+                minecraft.gui.setScreen(new CategoryDeleteScreen(catalog, selected, valid, () -> reopen(Tab.CATEGORIES)));
+            }).active = !categories.isEmpty();
             deleteButton = button(Ui.tr(deleteDeadline == 0 ? "home.delete_region" : "home.delete_confirm"),
-                    bodyX + bodyW - half, categoryY, half, this::deleteWarehouse);
+                    toolbar.deleteWarehouse(), this::deleteWarehouse);
         }
         createRows();
     }
@@ -159,6 +174,40 @@ final class WarehouseScreen extends Screen {
 
     private Button button(Component text, Layout.Rect bounds, Runnable action) {
         return button(text, bounds.x(), bounds.y(), bounds.width(), bounds.height(), action);
+    }
+
+    private void addStockBrowser() {
+        var toolbar = Layout.stockBrowser(bodyX, y, orderLayout.stockWidth());
+        var bounds = toolbar.search();
+        var search = MenuTheme.editBox(font, bounds.x(), bounds.y(), bounds.width(), bounds.height(), Ui.tr("stock.search"));
+        search.setMaxLength(128);
+        search.setHint(Ui.tr("stock.search"));
+        search.setValue(stockQuery);
+        stockSearch = addRenderableWidget(search);
+        stockSort = button(stockSortLabel(), toolbar.sort(), () -> {
+            stockCountDescending = !stockCountDescending;
+            stockSort.setMessage(stockSortLabel());
+            updateVisibleInventory();
+            resetStockPage();
+        });
+        stockSort.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Ui.tr("stock.sort_tooltip")));
+        search.setResponder(value -> {
+            if (stockSearch != search || !children().contains(search)) return;
+            if (!valid.getAsBoolean()) { minecraft.gui.setScreen(null); return; }
+            stockQuery = value;
+            updateVisibleInventory();
+            resetStockPage();
+        });
+    }
+
+    private Component stockSortLabel() {
+        return Ui.tr(stockCountDescending ? "stock.sort_count" : "stock.sort_name");
+    }
+
+    private void resetStockPage() {
+        page = 0;
+        if (stockPrevious != null) stockPrevious.active = false;
+        if (stockNext != null) stockNext.active = pages() > 1;
     }
 
     private void addScanButton() {
@@ -188,10 +237,12 @@ final class WarehouseScreen extends Screen {
         CatalogStore.BoundChest output;
         CatalogStore.BoundChest input;
         CatalogStore.PortScope ports;
+        List<CatalogStore.BoundChest> mixed;
         try {
             output = catalog.outputChest(region).orElse(null);
             input = catalog.inputChest(region).orElse(null);
             ports = catalog.portScope(region);
+            mixed = catalog.mixedChests(region);
             for (var category : catalog.categories(region)) {
                 var name = category.name();
                 rules.put(name, java.util.Set.copyOf(catalog.items(region, name)));
@@ -203,14 +254,14 @@ final class WarehouseScreen extends Screen {
         long check = ++orderCheck;
         sortNotice(Ui.text(intake ? "input.checking" : "sort.checking"));
         refreshOrderConfirm();
-        TransferSupplyReader.requestSort(minecraft, List.copyOf(classified), output, input, ports, intake, bounds, snapshot -> {
+        TransferSupplyReader.requestSort(minecraft, List.copyOf(classified), mixed, output, input, ports, intake, bounds, snapshot -> {
             if (check != orderCheck) return;
             checkingOrder = false;
             if (minecraft.gui.screen() != this || !valid.getAsBoolean() || tab != Tab.STOCK || minecraft.level != clientLevel
                     || !java.util.Objects.equals(region, selected)) return;
             refreshOrderConfirm();
             String failure = snapshot == null ? Ui.text(intake ? "input.unavailable" : "transfer.unavailable")
-                    : TransferAutomation.startSort(minecraft, catalog, region, bounds, snapshot, rules, classified, output, input, ports, intake);
+                    : TransferAutomation.startSort(minecraft, catalog, region, bounds, snapshot, rules, classified, mixed, output, input, ports, intake);
             if (failure == null) { sortStatus = ""; minecraft.gui.setScreen(null); }
             else sortNotice(failure);
         });
@@ -271,8 +322,9 @@ final class WarehouseScreen extends Screen {
         minecraft.gui.setScreen(this);
     }
 
-    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) return true;
+    @Override protected boolean menuClick(MouseButtonEvent event, boolean doubleClick) {
+        if (!valid.getAsBoolean()) { minecraft.gui.setScreen(null); return true; }
+        if (super.menuClick(event, doubleClick)) return true;
         if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
         int index = stockIndexAt(event.x(), event.y());
         if (index >= 0) {
@@ -408,7 +460,7 @@ final class WarehouseScreen extends Screen {
         generation++; // An older inventory refresh must not overwrite this preflight snapshot.
         status = Ui.text("order.checking");
         refreshOrderConfirm();
-        WarehouseStockReader.requestWarehouse(minecraft, bindings, bounds, requestedOutput, reservedInputs, latest -> {
+        WarehouseStockReader.requestWarehouse(minecraft, bindings, explicitMixed, bounds, requestedOutput, warehousePorts, latest -> {
             if (check != orderCheck) return;
             checkingOrder = false;
             if (minecraft.gui.screen() != this || !valid.getAsBoolean() || tab != Tab.STOCK
@@ -468,7 +520,10 @@ final class WarehouseScreen extends Screen {
             bindings = selected == null ? List.of() : catalog.warehouseChests(selected);
             outputChest = selected == null ? null : catalog.outputChest(selected).orElse(null);
             inputChest = selected == null ? null : catalog.inputChest(selected).orElse(null);
-            reservedInputs = selected == null ? java.util.Set.of() : catalog.portScope(selected).inputs();
+            explicitMixed = selected == null ? List.of() : catalog.mixedChests(selected);
+            warehousePorts = selected == null ? new CatalogStore.PortScope(java.util.Set.of(), java.util.Set.of(), java.util.Set.of(), java.util.Set.of())
+                    : catalog.portScope(selected);
+            reservedInputs = warehousePorts.inputs();
         } catch (IOException failure) {
             log("Could not load warehouse dashboard", failure);
             readFailed = true;
@@ -487,7 +542,7 @@ final class WarehouseScreen extends Screen {
             scanStatus = "";
             stockDirty = true;
         }
-        WarehouseStockReader.requestWarehouse(minecraft, bindings, selectedBounds, outputChest, reservedInputs, result -> {
+        WarehouseStockReader.requestWarehouse(minecraft, bindings, explicitMixed, selectedBounds, outputChest, warehousePorts, result -> {
             if (request != generation || !valid.getAsBoolean()) return;
             scanning = false;
             if (manual && (result == null || result.area() == null)) {
@@ -514,7 +569,8 @@ final class WarehouseScreen extends Screen {
 
     private void updateVisibleInventory() {
         var visible = areaScan != null ? areaScan.visibleTotals() : stock == null ? Map.<String, Long>of() : stock.totals();
-        inventory = visible.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList();
+        inventory = WarehouseItemView.inventory(visible, ItemCatalog.entries(), stockQuery, stockCountDescending,
+                L10n.chinese(Ui.locale()));
     }
 
     private void addCategoryForm() {
@@ -559,14 +615,17 @@ final class WarehouseScreen extends Screen {
         page = Math.clamp(page, 0, pages() - 1);
         int area = tab == Tab.STOCK ? orderLayout.stockWidth() : bodyW;
         int nav = tab == Tab.STOCK ? 18 : Math.min(72, (area - 50) / 2);
-        button(tab == Tab.STOCK ? Component.literal("‹") : Ui.tr("region.previous"), bodyX, footer, nav,
-                () -> { page--; rebuildWidgets(); }).active = page > 0;
-        button(tab == Tab.STOCK ? Component.literal("›") : Ui.tr("region.next"), bodyX + area - nav, footer, nav,
-                () -> { page++; rebuildWidgets(); }).active = page + 1 < pages();
+        var previous = button(tab == Tab.STOCK ? Component.literal("‹") : Ui.tr("region.previous"), bodyX, footer, nav,
+                () -> { page--; rebuildWidgets(); });
+        previous.active = page > 0;
+        var next = button(tab == Tab.STOCK ? Component.literal("›") : Ui.tr("region.next"), bodyX + area - nav, footer, nav,
+                () -> { page++; rebuildWidgets(); });
+        next.active = page + 1 < pages();
+        if (tab == Tab.STOCK) { stockPrevious = previous; stockNext = next; }
         if (tab != Tab.CATEGORIES) return;
         for (int i = 0, start = page * pageSize; i < pageSize && start + i < categories.size(); i++) {
             var entry = categories.get(start + i);
-            String label = entry.name() + " · " + Ui.text("dashboard.rules", entry.itemCount());
+            String label = Ui.text("categories.label", entry.name(), entry.itemCount());
             button(Component.literal(label), categoryCards.tile(i),
                     () -> minecraft.gui.setScreen(new CategoryItemsScreen(catalog, selected, entry.name(), valid,
                             () -> reopen(Tab.CATEGORIES), Component.empty(), MenuTheme.MUTED)))
@@ -622,7 +681,12 @@ final class WarehouseScreen extends Screen {
 
     private void newWarehouse() { RegionFlow.open(minecraft, this, true); }
 
-    private void reopen(Tab destination) { minecraft.gui.setScreen(new WarehouseScreen(store, catalog, valid, selected, destination)); }
+    private void reopen(Tab destination) {
+        dataLoaded = false;
+        tab = destination;
+        resetSelection();
+        minecraft.gui.setScreen(this);
+    }
 
     private void cancelDelete() {
         deleteDeadline = 0;
@@ -666,8 +730,10 @@ final class WarehouseScreen extends Screen {
         if (stockDirty && tab == Tab.STOCK) {
             stockDirty = false;
             boolean restoreFocus = quantityBox != null && getFocused() == quantityBox;
+            boolean restoreSearch = stockSearch != null && getFocused() == stockSearch;
             rebuildWidgets();
             if (restoreFocus && quantityBox != null) setInitialFocus(quantityBox);
+            else if (restoreSearch && stockSearch != null) setInitialFocus(stockSearch);
         }
         if (deleteDeadline != 0 && System.nanoTime() >= deleteDeadline) cancelDelete();
     }
@@ -680,28 +746,30 @@ final class WarehouseScreen extends Screen {
 
     @Override public void onClose() { minecraft.gui.setScreen(null); }
 
-    @Override public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+    @Override protected void drawMenu(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(g, x, y, x + w, y + h);
-        g.fill(x + 3, y + 9, x + sidebar, y + h - 10, MenuTheme.SIDEBAR);
-        g.fill(x + sidebar, y + 9, x + sidebar + 1, y + h - 10, MenuTheme.BRASS);
+        g.fill(x + 3, y + 9, x + sidebar, y + h - 10, MenuTheme.color(MenuTheme.SIDEBAR));
+        g.fill(x + sidebar, y + 9, x + sidebar + 1, y + h - 10, MenuTheme.color(MenuTheme.BRASS));
         if (tab == Tab.STOCK) {
-            MenuTheme.caption(g, bodyX, y + 5, bodyX + orderLayout.stockWidth(), y + 18);
-            line(g, Ui.text(tab.key), bodyX + 9, y + 7, orderLayout.stockWidth() - 14, MenuTheme.BRASS);
+            if (selected == null || readFailed) {
+                MenuTheme.caption(g, bodyX, y + 5, bodyX + orderLayout.stockWidth(), y + 18);
+                line(g, Ui.text(tab.key), bodyX + 9, y + 7, orderLayout.stockWidth() - 14, MenuTheme.BRASS);
+            }
         } else line(g, Ui.text(tab.key), bodyX, y + 10, bodyW, MenuTheme.TEXT);
         if (tab != Tab.SETTINGS) {
             if (readFailed) line(g, Ui.text("categories.read_error"), bodyX, y + (tab == Tab.STOCK ? 47 : 30), bodyW, MenuTheme.ERROR);
             else if (selected == null) {
-                g.centeredText(font, Ui.tr("home.empty_title"), bodyX + bodyW / 2, y + h / 2 - 16, MenuTheme.TEXT);
+                MenuTheme.centeredText(g, font, Ui.tr("home.empty_title"), bodyX + bodyW / 2, y + h / 2 - 16, MenuTheme.TEXT);
                 line(g, scanStatus.isEmpty() ? status : scanStatus, bodyX, y + h / 2 + 26, bodyW,
                         scanStatus.isEmpty() ? MenuTheme.MUTED : MenuTheme.ERROR);
             } else {
                 if (tab == Tab.STOCK) {
                     var name = stockControls.name();
                     MenuTheme.slot(g, name.x(), name.y(), name.right(), name.bottom(), MenuTheme.SLOT, false);
-                    var shown = font.plainSubstrByWidth(selected, name.width() - 6);
-                    g.centeredText(font, shown, name.x() + name.width() / 2, name.y() + 3, MenuTheme.TEXT);
+                    var shown = MenuTheme.fit(font, selected, name.width() - 6);
+                    MenuTheme.centeredText(g, font, shown, name.x() + name.width() / 2, name.y() + 3, MenuTheme.TEXT);
                     if (!shown.equals(selected) && name.contains(mouseX, mouseY))
-                        g.setTooltipForNextFrame(Component.literal(selected), mouseX, mouseY);
+                        MenuTheme.tooltip(g, Component.literal(selected), mouseX, mouseY);
                     drawStock(g, mouseX, mouseY);
                     drawOrder(g, mouseX, mouseY);
                 } else {
@@ -711,34 +779,36 @@ final class WarehouseScreen extends Screen {
                     int at = y + (Layout.compact(h) ? (naming ? 61 : 71) : (naming ? 63 : 86));
                     line(g, info, bodyX, at, bodyW, deleteDeadline != 0 ? MenuTheme.ERROR : MenuTheme.MUTED);
                 }
-                if (!naming && pages() > 1) g.centeredText(font, Ui.text("warehouse.page", page + 1, pages()), bodyX + (tab == Tab.STOCK ? orderLayout.stockWidth() : bodyW) / 2, footer + 6, MenuTheme.MUTED);
+                if (!naming && pages() > 1) MenuTheme.centeredText(g, font, Ui.text("warehouse.page", page + 1, pages()), bodyX + (tab == Tab.STOCK ? orderLayout.stockWidth() : bodyW) / 2, footer + 6, MenuTheme.MUTED);
             }
         }
-        super.extractRenderState(g, mouseX, mouseY, partialTick);
+        super.drawMenu(g, mouseX, mouseY, partialTick);
     }
 
     private void drawStock(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         String summary = scanSummary();
         int summaryWidth = sidebar - 10;
-        int summaryY = Math.max(y + (sidebarTabStep() == 20 ? 69 : 84), footer - 20);
+        int summaryY = Math.max(y + (sidebarTabStep() == 20 ? 69 : 84), footer - 40);
         float summaryCenter = x + sidebar / 2.0f;
         int color = scanStatus.isEmpty() ? MenuTheme.MUTED : MenuTheme.ERROR;
-        if (summaryY + 18 <= footer && !scanning && scanStatus.isEmpty() && sortStatus.isEmpty() && areaScan != null) {
+        if (summaryY + 18 <= footer - 22 && !scanning && scanStatus.isEmpty() && sortStatus.isEmpty() && areaScan != null) {
             var counts = areaScan.coverage();
             drawStockText(g, Ui.text("scan.counts", counts.areaRead(), counts.areaUnread()),
                     summaryCenter, summaryY, summaryWidth, color);
             drawStockText(g, counts.complete() ? Ui.text("scan.mixed", areaScan.mixedSources())
                             : Ui.text("scan.missing", counts.missingChunks(), counts.unreadBindings()),
                     summaryCenter, summaryY + 9, summaryWidth, counts.complete() ? color : MenuTheme.ERROR);
-        } else if (summaryY + 8 <= footer) {
-            drawStockText(g, summary, summaryCenter, Math.min(summaryY + 5, footer - 8), summaryWidth, color);
+        } else if (summaryY + 8 <= footer - 22) {
+            drawStockText(g, summary, summaryCenter, Math.min(summaryY + 5, footer - 30), summaryWidth, color);
         }
-        if ((mouseX >= x + 5 && mouseX < x + sidebar && mouseY >= summaryY && mouseY < footer)
+        if ((mouseX >= x + 5 && mouseX < x + sidebar && mouseY >= summaryY && mouseY < footer - 22)
                 || stockControls.scan().contains(mouseX, mouseY)) {
-            g.setTooltipForNextFrame(Component.literal(summary), mouseX, mouseY);
+            MenuTheme.tooltip(g, Component.literal(summary), mouseX, mouseY);
         }
         if (inventory.isEmpty() && (areaScan != null || (stock != null && stock.loaded() > 0))) {
-            line(g, areaScan == null ? Ui.text("dashboard.empty_boxes") : summary, bodyX, rowsY + 5,
+            String empty = !ItemIndex.normalize(stockQuery).isEmpty() ? Ui.text("stock.no_matches")
+                    : areaScan == null ? Ui.text("dashboard.empty_boxes") : summary;
+            line(g, empty, bodyX, rowsY + 5,
                     orderLayout.stockWidth(), MenuTheme.MUTED);
         }
         String lang = Ui.locale();
@@ -755,14 +825,15 @@ final class WarehouseScreen extends Screen {
             int cellY = rowsY + cellH * (i / stockGrid.columns());
             boolean compact = stockGrid.compact();
             boolean grouped = !amount.grouped().isEmpty();
-            var tile = Layout.stockTile(cellX, cellY, cellW, cellH, !compact, grouped);
+            float iconSize = Layout.stockIconSize(cellH, !compact, grouped, Appearance.current().icons());
+            var tile = Layout.stockTile(cellX, cellY, cellW, cellH, !compact, grouped, iconSize);
             int textWidth = cellW - 6;
             boolean highlighted = item.getKey().equals(editingItem);
             MenuTheme.slot(g, cellX + 1, cellY + 1, cellX + cellW - 2, cellY + cellH - 2,
                     highlighted ? MenuTheme.SELECTED : order.contains(item.getKey()) ? MenuTheme.ORDER_SLOT : MenuTheme.SLOT, highlighted);
-            if (icon != null && !icon.isEmpty()) drawStockIcon(g, icon, tile.centerX(), tile.iconY());
+            if (icon != null && !icon.isEmpty()) drawStockIcon(g, icon, tile.centerX(), tile.iconY(), iconSize);
             if (!compact) {
-                String shortName = font.plainSubstrByWidth(label, textWidth * 4 / 3);
+                String shortName = MenuTheme.fit(font, label, textWidth * 4 / 3);
                 drawStockText(g, shortName, tile.centerX(), tile.nameY(), textWidth, MenuTheme.TEXT);
             }
             if (grouped) drawStockText(g, amount.grouped(), tile.centerX(), tile.quantityY(), textWidth, MenuTheme.SUCCESS);
@@ -771,7 +842,7 @@ final class WarehouseScreen extends Screen {
             if (mouseX >= cellX + 1 && mouseX < cellX + cellW - 2 && mouseY >= cellY + 1 && mouseY < cellY + cellH - 2) {
                 String limit = Ui.text(stackLimit <= 1 ? "dashboard.stock_unstackable" : "dashboard.stock_limit", stackLimit);
                 String summaryCount = grouped ? amount.grouped() + " · " + amount.total() : amount.total();
-                g.setTooltipForNextFrame(Component.literal(label + " · " + summaryCount + " · " + limit), mouseX, mouseY);
+                MenuTheme.tooltip(g, Component.literal(label + " · " + summaryCount + " · " + limit), mouseX, mouseY);
             }
         }
     }
@@ -801,7 +872,7 @@ final class WarehouseScreen extends Screen {
                     ? MenuTheme.MUTED : MenuTheme.ERROR;
             line(g, note, ox + 6, y + 32, ow - 12, color);
             if (mouseX >= ox && mouseX < ox + ow && mouseY >= y + 32 && mouseY < y + 41) {
-                g.setTooltipForNextFrame(Component.literal(note), mouseX, mouseY);
+                MenuTheme.tooltip(g, Component.literal(note), mouseX, mouseY);
             }
         }
         int rows = orderLayout.lineRows();
@@ -819,16 +890,17 @@ final class WarehouseScreen extends Screen {
                             ? MenuTheme.SUCCESS : MenuTheme.ERROR);
         }
         if (orderPages() > 1) {
-            g.centeredText(font, orderPage + 1 + "/" + orderPages(), ox + ow / 2, footer - 12, MenuTheme.MUTED);
+            MenuTheme.centeredText(g, font, orderPage + 1 + "/" + orderPages(), ox + ow / 2, footer - 12, MenuTheme.MUTED);
         }
     }
 
-    private static void drawStockIcon(GuiGraphicsExtractor g, ItemStack icon, float center, float top) {
+    private static void drawStockIcon(GuiGraphicsExtractor g, ItemStack icon, float center, float top, float size) {
         var pose = g.pose();
         pose.pushMatrix();
         try {
             pose.translate(center, top);
-            pose.scale(0.75f, 0.75f);
+            float scale = size / 16f;
+            pose.scale(scale, scale);
             g.item(icon, -8, 0);
         } finally {
             pose.popMatrix();
@@ -837,19 +909,19 @@ final class WarehouseScreen extends Screen {
 
     private void drawStockText(GuiGraphicsExtractor g, String text, float center, float top, int width, int color) {
         int measured = font.width(text);
-        float scale = Math.min(0.75f, StockQuantity.fitScale(measured, width));
+        float scale = Math.min(0.75f * MenuTheme.textScale(), StockQuantity.fitScale(measured, width));
         var pose = g.pose();
         pose.pushMatrix();
         try {
             pose.translate(center - measured * scale / 2.0f, top + (8.0f - scale * font.lineHeight) / 2.0f);
             pose.scale(scale, scale);
-            g.text(font, text, 0, 0, color);
+            g.text(font, text, 0, 0, MenuTheme.color(color));
         } finally {
             pose.popMatrix();
         }
     }
 
     private void line(GuiGraphicsExtractor g, String value, int bx, int by, int width, int color) {
-        if (width > 0 && !value.isEmpty()) g.text(font, font.plainSubstrByWidth(value, width), bx, by, color);
+        if (width > 0 && !value.isEmpty()) MenuTheme.text(g, font, MenuTheme.fit(font, value, width), bx, by, color);
     }
 }

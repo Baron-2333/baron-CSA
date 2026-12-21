@@ -48,10 +48,17 @@ final class WarehouseStockReader {
     /** Read display totals and the exact same source candidates used by the mover. */
     static void requestWarehouse(Minecraft client, List<CatalogStore.BoundChest> bindings, WarehouseRegion region,
                                  CatalogStore.BoundChest output, java.util.Set<ChestKey> inputs, Consumer<Snapshot> result) {
+        requestWarehouse(client, bindings, List.of(), region, output, new CatalogStore.PortScope(inputs,
+                java.util.Set.of(), java.util.Set.of(), java.util.Set.of()), result);
+    }
+
+    static void requestWarehouse(Minecraft client, List<CatalogStore.BoundChest> bindings,
+                                 List<CatalogStore.BoundChest> explicitMixed, WarehouseRegion region,
+                                 CatalogStore.BoundChest output, CatalogStore.PortScope ports, Consumer<Snapshot> result) {
         var server = client.getSingleplayerServer();
         if (server == null || server.isPublished()) { result.accept(null); return; }
         String dimension = client.level == null ? "" : client.level.dimension().identifier().toString();
-        server.submit(() -> readWarehouse(server, bindings, region, output, inputs, dimension)).whenComplete((snapshot, error) -> client.execute(() -> {
+        server.submit(() -> readWarehouse(server, bindings, explicitMixed, region, output, ports, dimension)).whenComplete((snapshot, error) -> client.execute(() -> {
             if (client.getSingleplayerServer() != server || server.isPublished()) return;
             if (error != null) {
                 System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not scan warehouse region", error);
@@ -61,7 +68,11 @@ final class WarehouseStockReader {
     }
 
     private static Snapshot readWarehouse(IntegratedServer server, List<CatalogStore.BoundChest> bindings,
-                                          WarehouseRegion region, CatalogStore.BoundChest output, java.util.Set<ChestKey> inputs, String dimension) {
+                                          List<CatalogStore.BoundChest> explicitMixed, WarehouseRegion region,
+                                          CatalogStore.BoundChest output, CatalogStore.PortScope ports, String dimension) {
+        var inputs = ports.inputs();
+        var stored = new java.util.ArrayList<>(bindings);
+        stored.addAll(eligibleExplicitMixed(server, explicitMixed, ports.mixedStorageReserved()));
         var bounds = WarehouseScanBounds.of(region);
         var dim = Identifier.tryParse(region.dimension());
         var level = dim == null ? null : server.getLevel(ResourceKey.create(Registries.DIMENSION, dim));
@@ -96,16 +107,17 @@ final class WarehouseStockReader {
                 builder.available(found.key(), found.key(), contents.total());
                 var second = found.other() == null ? null : ContainerLookup.key(level, found.other());
                 display.area(found.key(), second, contents.total());
-                if (mixedAccessible(level, found)) areaCandidates.put(found.key(), found);
+                if (transferAccessible(level, found)) areaCandidates.put(found.key(), found);
             }
         });
-        var sources = combinedBindings(bindings, region, dimension, output, areaCandidates);
+        var mixed = mixedBindings(stored, region, dimension, output, areaCandidates, ports.mixedStorageReserved());
+        var sources = combinedBindings(stored, mixed);
         var stock = read(server, sources, output, inputs, dimension);
         if (missing < 0) return new Snapshot(stock, null);
-        addBoundDisplay(server, bindings, inputs, display);
+        addBoundDisplay(server, stored, inputs, display);
         var areaStock = builder.finish();
         var coverage = new WarehouseStock.Coverage(areaStock.loaded(), areaStock.unavailable(), missing, stock.unavailable());
-        return new Snapshot(stock, new AreaScan(display.finish(), coverage, sources.size() - bindings.size()));
+        return new Snapshot(stock, new AreaScan(display.finish(), coverage, mixed.size()));
     }
 
     private static void addBoundDisplay(IntegratedServer server, List<CatalogStore.BoundChest> bindings, java.util.Set<ChestKey> inputs, WarehouseStock.Display display) {
@@ -132,14 +144,29 @@ final class WarehouseStockReader {
 
     /** Refresh discovered sources on the server for each trip; no dynamic binding is persisted. */
     static List<CatalogStore.BoundChest> sourceBindings(IntegratedServer server, List<CatalogStore.BoundChest> bindings,
-                                                         WarehouseRegion region, String dimension, CatalogStore.BoundChest output) {
-        return combinedBindings(bindings, region, dimension, output, sourceArea(server, region, dimension));
+                                                         List<CatalogStore.BoundChest> explicitMixed, WarehouseRegion region,
+                                                         String dimension, CatalogStore.BoundChest output, java.util.Set<ChestKey> reserved) {
+        var stored = new java.util.ArrayList<>(bindings);
+        stored.addAll(eligibleExplicitMixed(server, explicitMixed, reserved));
+        return combinedBindings(stored, mixedBindings(stored, region, dimension, output,
+                sourceArea(server, region, dimension), reserved));
+    }
+
+    private static List<CatalogStore.BoundChest> eligibleExplicitMixed(IntegratedServer server,
+            List<CatalogStore.BoundChest> bindings, java.util.Set<ChestKey> reserved) {
+        return bindings.stream().filter(binding -> {
+            if (reserved.contains(binding.key())) return false;
+            var level = level(server, binding.key());
+            var found = level == null ? null : ContainerLookup.at(level, position(binding.key()));
+            // Retain an unavailable registration so the read reports it as unavailable, not empty.
+            return found == null || found.kind().transferSource() && !ContainerLookup.matchesAny(found, reserved);
+        }).toList();
     }
 
     static List<CatalogStore.BoundChest> mixedBindings(IntegratedServer server, List<CatalogStore.BoundChest> bindings,
                                                        WarehouseRegion region, CatalogStore.BoundChest output) {
         var dimension = region.dimension();
-        return mixedBindings(bindings, region, dimension, output, sourceArea(server, region, dimension));
+        return mixedBindings(bindings, region, dimension, output, sourceArea(server, region, dimension), java.util.Set.of());
     }
 
     private static Map<ChestKey, ContainerLookup.Found> sourceArea(IntegratedServer server, WarehouseRegion region,
@@ -155,20 +182,18 @@ final class WarehouseStockReader {
             if (state.getBlock() instanceof ShulkerBoxBlock) return;
             var found = ContainerLookup.at(level, pos);
             if (found != null && (found.other() == null || inside(region, found.other()) && inside(region, position(found.key())))
-                    && mixedAccessible(level, found)) candidates.putIfAbsent(found.key(), found);
+                    && transferAccessible(level, found)) candidates.putIfAbsent(found.key(), found);
         });
         return candidates;
     }
 
-    private static boolean mixedAccessible(ServerLevel level, ContainerLookup.Found found) {
+    static boolean transferAccessible(ServerLevel level, ContainerLookup.Found found) {
         return found.kind().transferSource() && (found.kind() == ContainerLookup.Kind.BARREL
                 || (!ChestBlock.isChestBlockedAt(level, position(found.key()))
                 && (found.other() == null || !ChestBlock.isChestBlockedAt(level, found.other()))));
     }
 
-    private static List<CatalogStore.BoundChest> combinedBindings(List<CatalogStore.BoundChest> bindings,
-            WarehouseRegion region, String dimension, CatalogStore.BoundChest output, Map<ChestKey, ContainerLookup.Found> area) {
-        var mixed = mixedBindings(bindings, region, dimension, output, area);
+    private static List<CatalogStore.BoundChest> combinedBindings(List<CatalogStore.BoundChest> bindings, List<CatalogStore.BoundChest> mixed) {
         if (mixed.isEmpty()) return bindings;
         var merged = new java.util.ArrayList<>(bindings);
         merged.addAll(mixed);
@@ -176,7 +201,8 @@ final class WarehouseStockReader {
     }
 
     private static List<CatalogStore.BoundChest> mixedBindings(List<CatalogStore.BoundChest> bindings,
-            WarehouseRegion region, String dimension, CatalogStore.BoundChest output, Map<ChestKey, ContainerLookup.Found> area) {
+            WarehouseRegion region, String dimension, CatalogStore.BoundChest output, Map<ChestKey, ContainerLookup.Found> area,
+            java.util.Set<ChestKey> reserved) {
         if (area.isEmpty() || !region.dimension().equals(dimension)) return List.of();
         var known = new java.util.HashSet<ChestKey>();
         for (var binding : bindings) {
@@ -188,7 +214,7 @@ final class WarehouseStockReader {
         var mixed = new java.util.ArrayList<CatalogStore.BoundChest>();
         for (var found : area.values()) {
             var second = found.other() == null ? null : new ChestKey(dimension, found.other().getX(), found.other().getY(), found.other().getZ());
-            if (known.contains(found.key()) || known.contains(second)
+            if (known.contains(found.key()) || known.contains(second) || ContainerLookup.matchesAny(found, reserved)
                     || !WarehouseScanBounds.mixedSource(region, found.key(), second, output == null ? null : output.key())) continue;
             mixed.add(new CatalogStore.BoundChest(found.key(), found.kind().id()));
         }
@@ -244,7 +270,7 @@ final class WarehouseStockReader {
                 continue;
             }
             boolean movable = outputKey != null && dimension.equals(key.dimension()) && !found.key().equals(outputKey)
-                    && found.kind().transferSource();
+                    && transferAccessible(level, found);
             var snapshot = snapshots.computeIfAbsent(found.key(), ignored -> contents(level, found, movable));
             if (snapshot == null) builder.unavailable(key);
             else builder.available(key, found.key(), snapshot.total(), snapshot.movable());
@@ -253,20 +279,23 @@ final class WarehouseStockReader {
     }
 
     static WarehouseOrder.OutputRoom outputRoom(ServerLevel level, ContainerLookup.Found found) {
+        return outputRoom(level, found, null);
+    }
+
+    static WarehouseOrder.OutputRoom outputRoom(ServerLevel level, ContainerLookup.Found found, TransferStackKeys keys) {
+        if (!transferAccessible(level, found)) return null;
         var first = loadedContainer(level, position(found.key()));
         var second = found.other() == null ? null : loadedContainer(level, found.other());
         if (first == null || (found.other() != null && second == null)) return null;
-        if (found.kind() != ContainerLookup.Kind.BARREL
-                && net.minecraft.world.level.block.ChestBlock.isChestBlockedAt(level, position(found.key()))) return null;
-        if (found.other() != null && net.minecraft.world.level.block.ChestBlock.isChestBlockedAt(level, found.other())) return null;
         int empty = 0;
         var partial = new HashMap<String, Long>();
         for (var container : second == null ? List.of(first) : List.of(first, second)) {
             for (int i = 0; i < container.getContainerSize(); i++) {
                 var stack = container.getItem(i);
                 if (stack.isEmpty()) empty++;
-                else if (TransferSupplyReader.plain(stack)) {
-                    String id = TransferSupplyReader.itemId(stack);
+                else {
+                    String id = keys == null ? (TransferSupplyReader.plain(stack) ? TransferSupplyReader.itemId(stack) : null)
+                            : keys.sortKey(stack);
                     int room = stack.getMaxStackSize() - stack.getCount();
                     if (id != null && room > 0) partial.merge(id, (long) room, Long::sum);
                 }
@@ -312,13 +341,8 @@ final class WarehouseStockReader {
         for (int i = 0; i < container.getContainerSize(); i++) {
             var stack = container.getItem(i);
             ContainerItemCounts.add(counts, stack);
-            if (available == null || stack.isEmpty()) continue;
-            if (TransferSupplyReader.plain(stack)) addPlain(available, stack);
+            if (available != null) TransferSupplyReader.addSupply(available, stack, null, null);
         }
     }
 
-    private static void addPlain(Map<String, Integer> available, net.minecraft.world.item.ItemStack stack) {
-        var id = TransferSupplyReader.itemId(stack);
-        if (id != null) available.merge(id, stack.getCount(), Integer::sum);
-    }
 }

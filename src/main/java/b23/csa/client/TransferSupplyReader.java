@@ -24,18 +24,20 @@ import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 final class TransferSupplyReader {
     record SourceSupply(ContainerLookup.Found target, Map<String, Integer> loose) {}
     record Supply(List<SourceSupply> sources, ContainerLookup.Found outputTarget, WarehouseOrder.OutputRoom outputRoom) {}
-    record SortInventory(List<WarehouseSort.Box> boxes, Map<ChestKey, ContainerLookup.Found> targets, int skipped, WarehouseSort.Box intake, long retained) {}
+    record SortInventory(List<WarehouseSort.Box> boxes, Map<ChestKey, ContainerLookup.Found> targets, int skipped,
+                         WarehouseSort.Box intake, long retained, TransferStackKeys keys) {}
     record SortBinding(String category, CatalogStore.BoundChest binding) {}
 
     private TransferSupplyReader() {}
 
-    static void request(Minecraft client, List<CatalogStore.BoundChest> bindings, Set<String> items,
+    static void request(Minecraft client, List<CatalogStore.BoundChest> bindings, List<CatalogStore.BoundChest> explicitMixed, Set<String> items,
                         String dimension, CatalogStore.BoundChest output, WarehouseRegion region,
                         ContainerLookup.Found fixedSource, ContainerLookup.Found fixedOutput,
-                        Set<ChestKey> reservedInputs, boolean inputSource, Consumer<Supply> result) {
+                        CatalogStore.PortScope ports, boolean inputSource, TransferStackKeys keys, Consumer<Supply> result) {
         readAsync(client, server -> read(server, fixedSource == null
-                                ? WarehouseStockReader.sourceBindings(server, bindings, region, dimension, output) : bindings,
-                        items, dimension, output, fixedSource, fixedOutput, reservedInputs, inputSource), result);
+                                ? WarehouseStockReader.sourceBindings(server, bindings, explicitMixed, region, dimension,
+                                        output, ports.mixedStorageReserved()) : bindings,
+                        items, dimension, output, fixedSource, fixedOutput, ports.inputs(), inputSource, keys), result);
     }
 
     private static <T> void readAsync(Minecraft client, java.util.function.Function<IntegratedServer, T> read, Consumer<T> result) {
@@ -52,7 +54,8 @@ final class TransferSupplyReader {
 
     private static Supply read(IntegratedServer server, List<CatalogStore.BoundChest> bindings, Set<String> items,
                                String dimension, CatalogStore.BoundChest output,
-                               ContainerLookup.Found fixedSource, ContainerLookup.Found fixedOutput, Set<ChestKey> reservedInputs, boolean inputSource) {
+                               ContainerLookup.Found fixedSource, ContainerLookup.Found fixedOutput, Set<ChestKey> reservedInputs,
+                               boolean inputSource, TransferStackKeys keys) {
         if (!output.key().dimension().equals(dimension)) return new Supply(List.of(), null, null);
         var resolved = resolve(server, output.key(), output.kind());
         if (resolved == null) return new Supply(List.of(), null, null);
@@ -61,7 +64,7 @@ final class TransferSupplyReader {
                 || fixedOutput != null && (!fixedOutput.equals(outputTarget) || !unlockedForSort(resolved))) {
             return new Supply(List.of(), null, null);
         }
-        var outputRoom = WarehouseStockReader.outputRoom(resolved.level(), outputTarget);
+        var outputRoom = WarehouseStockReader.outputRoom(resolved.level(), outputTarget, fixedOutput == null ? null : keys);
         if (outputRoom == null) return new Supply(List.of(), null, null);
         var sources = new ArrayList<SourceSupply>();
         var seen = new java.util.HashSet<ChestKey>();
@@ -70,9 +73,11 @@ final class TransferSupplyReader {
             var found = resolve(server, binding.key(), binding.kind());
             if (found == null) continue;
             var target = found.container();
-            if ((!inputSource && ContainerLookup.matchesAny(target, reservedInputs)) || (fixedSource != null && (!fixedSource.equals(target) || !unlockedForSort(found))) || !target.kind().transferSource()
+            if ((!inputSource && ContainerLookup.matchesAny(target, reservedInputs))
+                    || fixedSource != null && (!fixedSource.equals(target) || !unlockedForSort(found))
+                    || !WarehouseStockReader.transferAccessible(found.level(), target)
                     || outputTarget.key().equals(target.key()) || !seen.add(target.key())) continue;
-            var loose = loose(found, items);
+            var loose = loose(found, items, fixedSource == null ? null : keys);
             if (!loose.isEmpty()) sources.add(new SourceSupply(target, loose));
         }
         return new Supply(List.copyOf(sources), outputTarget, outputRoom);
@@ -80,10 +85,16 @@ final class TransferSupplyReader {
 
     static void requestSort(Minecraft client, List<SortBinding> bindings, CatalogStore.BoundChest output,
                             CatalogStore.BoundChest input, CatalogStore.PortScope ports, boolean intake, WarehouseRegion region, Consumer<SortInventory> result) {
-        readAsync(client, server -> readSort(server, bindings, output, input, ports, intake, region), result);
+        requestSort(client, bindings, List.of(), output, input, ports, intake, region, result);
     }
 
-    private static SortInventory readSort(IntegratedServer server, List<SortBinding> bindings, CatalogStore.BoundChest output,
+    static void requestSort(Minecraft client, List<SortBinding> bindings, List<CatalogStore.BoundChest> explicitMixed,
+                            CatalogStore.BoundChest output, CatalogStore.BoundChest input, CatalogStore.PortScope ports,
+                            boolean intake, WarehouseRegion region, Consumer<SortInventory> result) {
+        readAsync(client, server -> readSort(server, bindings, explicitMixed, output, input, ports, intake, region), result);
+    }
+
+    private static SortInventory readSort(IntegratedServer server, List<SortBinding> bindings, List<CatalogStore.BoundChest> explicitMixed, CatalogStore.BoundChest output,
                                           CatalogStore.BoundChest input, CatalogStore.PortScope ports, boolean intake, WarehouseRegion region) {
         // Never turn an unsupported mixed-storage scan into a successful empty sort snapshot.
         if (!WarehouseScanBounds.of(region).supported()) return null;
@@ -107,26 +118,31 @@ final class TransferSupplyReader {
         }
         // Mixed storage must be unbound in every warehouse, even if the selections overlap.
         var reserved = ports.mixedStorageReserved();
-        var allBindings = bindings.stream().map(SortBinding::binding).toList();
-        for (var binding : WarehouseStockReader.mixedBindings(server, allBindings, region, output)) {
+        var allBindings = new ArrayList<>(bindings.stream().map(SortBinding::binding).toList());
+        allBindings.addAll(explicitMixed);
+        var mixed = new ArrayList<>(explicitMixed);
+        mixed.addAll(WarehouseStockReader.mixedBindings(server, allBindings, region, output));
+        for (var binding : mixed) {
+            if (!binding.key().dimension().equals(dimension) || reserved.contains(binding.key())) continue;
             var found = resolve(server, binding.key(), binding.kind());
             if (found == null) { skipped++; continue; }
             if (ContainerLookup.matchesAny(found.container(), reserved)) continue;
             resolved.putIfAbsent(found.container().key(), found);
         }
         var boxes = new ArrayList<WarehouseSort.Box>();
+        var keys = new TransferStackKeys();
         var targets = new HashMap<ChestKey, ContainerLookup.Found>();
         for (var entry : resolved.entrySet()) {
             var found = entry.getValue();
             var target = found.container();
             if (!target.kind().transferSource()) continue;
             if (conflicts.contains(entry.getKey())) { skipped++; continue; }
-            var room = unlockedForSort(found) ? WarehouseStockReader.outputRoom(found.level(), target) : null;
+            var room = unlockedForSort(found) ? WarehouseStockReader.outputRoom(found.level(), target, keys) : null;
             if (room == null) skipped++;
             var key = entry.getKey();
             var binding = classified.get(key);
             boxes.add(new WarehouseSort.Box(key, binding == null ? null : binding.category(),
-                    room == null ? Map.of() : loose(found, null), room));
+                    room == null ? Map.of() : loose(found, null, keys), room));
             if (room != null) targets.put(key, target);
         }
         WarehouseSort.Box intakeBox = null;
@@ -138,19 +154,19 @@ final class TransferSupplyReader {
                     || ContainerLookup.matchesAny(found.container(), ports.outputs())
                     || ContainerLookup.matchesAny(found.container(), ports.foreignInputs())
                     || ContainerLookup.matchesAny(found.container(), ports.classified())) return null;
-            var room = WarehouseStockReader.outputRoom(found.level(), found.container());
+            var room = WarehouseStockReader.outputRoom(found.level(), found.container(), keys);
             if (room == null) return null;
             var key = found.container().key();
-            intakeBox = new WarehouseSort.Box(key, null, loose(found, null), room);
+            intakeBox = new WarehouseSort.Box(key, null, loose(found, null, keys), room);
             for (var part : containers(found.level(), found.container())) {
                 for (int i = 0; i < part.getContainerSize(); i++) {
                     var stack = part.getItem(i);
-                    if (!stack.isEmpty() && !plain(stack)) retained += stack.getCount();
+                    if (!stack.isEmpty() && keys.sortKey(stack) == null) retained += stack.getCount();
                 }
             }
             targets.put(key, found.container());
         }
-        return new SortInventory(List.copyOf(boxes), Map.copyOf(targets), skipped, intakeBox, retained);
+        return new SortInventory(List.copyOf(boxes), Map.copyOf(targets), skipped, intakeBox, retained, keys);
     }
 
     /** Conservative: automatic sorting never opens a locked container, even if a key is held. */
@@ -164,18 +180,19 @@ final class TransferSupplyReader {
         return halves != null && halves.stream().noneMatch(part -> part.isLocked());
     }
 
-    private static Map<String, Integer> loose(Resolved found, Set<String> items) {
+    private static Map<String, Integer> loose(Resolved found, Set<String> items, TransferStackKeys keys) {
         var containers = containers(found.level(), found.container());
         if (containers == null) return Map.of();
         var loose = new HashMap<String, Integer>();
         for (var container : containers) {
-            for (int i = 0; i < container.getContainerSize(); i++) {
-                var stack = container.getItem(i);
-                String id = itemId(stack);
-                if (id != null && (items == null || items.contains(id)) && plain(stack)) loose.merge(id, stack.getCount(), Integer::sum);
-            }
+            for (int i = 0; i < container.getContainerSize(); i++) addSupply(loose, container.getItem(i), items, keys);
         }
         return Map.copyOf(loose);
+    }
+
+    static void addSupply(Map<String, Integer> supply, ItemStack stack, Set<String> items, TransferStackKeys keys) {
+        String id = keys == null ? (plain(stack) ? itemId(stack) : null) : keys.sortKey(stack);
+        if (id != null && (items == null || items.contains(id))) supply.merge(id, stack.getCount(), Integer::sum);
     }
 
     private record Resolved(ServerLevel level, ContainerLookup.Found container) {}
@@ -225,7 +242,7 @@ final class TransferSupplyReader {
         return key == null ? null : key.toString();
     }
 
-    /** True when the stack carries no extra components (including stored shulker contents). */
+    /** Ordinary base-ID retrieval deliberately excludes component-bearing stacks. */
     static boolean plain(ItemStack stack) {
         return stack.getComponentsPatch().isEmpty();
     }

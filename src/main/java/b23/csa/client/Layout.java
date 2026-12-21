@@ -1,5 +1,8 @@
 package b23.csa.client;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Responsive screen frame shared by the mod's menus. */
 final class Layout {
     record Frame(int left, int top, int width, int height) {}
@@ -55,6 +58,64 @@ final class Layout {
                 new Rect(right, y + OUTPUT_PORT_Y, port, PORT_HEIGHT));
     }
 
+    static Rect mixedControl(int x, int y, int sidebar, int footer) {
+        return new Rect(x + 6, footer - 20, sidebar - 12, 16);
+    }
+
+    record StockBrowser(Rect search, Rect sort) {}
+
+    static StockBrowser stockBrowser(int x, int y, int width) {
+        int sortWidth = Math.min(52, Math.max(28, width / 3));
+        return new StockBrowser(new Rect(x, y + 4, width - sortWidth - 3, 14),
+                new Rect(x + width - sortWidth, y + 4, sortWidth, 14));
+    }
+
+    record CategoryRules(List<Rect> actions, Rect remove, Rect confirm, Rect cancel, int gridTop, int rows) {}
+
+    static CategoryRules categoryRules(int x, int y, int width, int footer) {
+        int columns = width >= 240 ? 4 : 2;
+        int actionHeight = 18;
+        int first = y + 32;
+        var actions = new ArrayList<Rect>(4);
+        for (int i = 0; i < 4; i++) {
+            int col = i % columns;
+            int usable = width - (columns - 1) * 4;
+            int left = x + usable * col / columns + col * 4;
+            actions.add(new Rect(left, first + (i / columns) * 21,
+                    usable * (col + 1) / columns - usable * col / columns, actionHeight));
+        }
+        int removalY = first + (4 / columns) * 21;
+        int third = (width - 8) / 3;
+        int gridTop = removalY + 31;
+        return new CategoryRules(List.copyOf(actions), new Rect(x, removalY, third, 18),
+                new Rect(x + third + 4, removalY, third, 18),
+                new Rect(x + 2 * third + 8, removalY, width - 2 * third - 8, 18), gridTop, rows(footer, gridTop, 22));
+    }
+
+    record CategoryToolbar(Rect previous, Rect next, Rect newWarehouse, Rect newCategory,
+                           Rect deleteCategory, Rect deleteWarehouse) {}
+
+    static CategoryToolbar categoryToolbar(int x, int y, int width, int frameHeight) {
+        int upper = y + (compact(frameHeight) ? 28 : 34);
+        int lower = y + (compact(frameHeight) ? 50 : 59);
+        var actions = categoryActions(x, lower, width, 3);
+        var right = actions.get(2);
+        int arrow = Math.min(28, (right.x() - x - 6) / 2);
+        return new CategoryToolbar(new Rect(x, upper, arrow, right.height()),
+                new Rect(x + arrow + 2, upper, arrow, right.height()),
+                new Rect(right.x(), upper, right.width(), right.height()), actions.get(0), actions.get(1), right);
+    }
+
+    static List<Rect> categoryActions(int x, int y, int width, int count) {
+        var result = new ArrayList<Rect>();
+        int usable = width - (count - 1) * 4;
+        for (int i = 0; i < count; i++) {
+            result.add(new Rect(x + usable * i / count + i * 4, y,
+                    usable * (i + 1) / count - usable * i / count, 20));
+        }
+        return List.copyOf(result);
+    }
+
     record CategoryCards(int x, int y, int width, int columns, int rows) {
         int pageSize() { return columns * rows; }
         Rect tile(int index) {
@@ -73,11 +134,20 @@ final class Layout {
     private Layout() {}
 
     static StockTile stockTile(int x, int y, int width, int height, boolean name, boolean grouped) {
-        int contentHeight = 12 + 1 + (name ? 8 : 0) + (grouped ? 16 : 8);
+        return stockTile(x, y, width, height, name, grouped, 12);
+    }
+
+    static StockTile stockTile(int x, int y, int width, int height, boolean name, boolean grouped, float iconSize) {
+        float contentHeight = iconSize + 1 + (name ? 8 : 0) + (grouped ? 16 : 8);
         float iconY = y + 1 + (height - 3 - contentHeight) / 2.0f;
-        float nameY = iconY + 13;
+        float nameY = iconY + iconSize + 1;
         float quantityY = nameY + (name ? 8 : 0);
         return new StockTile(x + (width - 1) / 2.0f, iconY, nameY, quantityY, quantityY + (grouped ? 8 : 0));
+    }
+
+    static float stockIconSize(int height, boolean name, boolean grouped, int percent) {
+        int text = (name ? 8 : 0) + (grouped ? 16 : 8);
+        return Math.min(12f * percent / 100, Math.max(1, height - text - 5));
     }
 
     static Frame frame(int screenWidth, int screenHeight) {

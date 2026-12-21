@@ -30,6 +30,16 @@ public final class CatalogStore {
     public record ChestBinding(String region, String category, String kind) {}
 
     private record Key(String region, String category) {}
+    private record ChestEntry(BoundChest chest, Set<ChestKey> keys) {
+        static ChestEntry of(BoundChest chest, Collection<ChestKey> aliases) {
+            return new ChestEntry(chest, MixedChestStore.aliases(chest, aliases));
+        }
+        String encode() {
+            String result = chest.key().encode() + "," + chest.kind();
+            for (var alias : keys) if (!alias.equals(chest.key())) result += "~" + alias.encode();
+            return result;
+        }
+    }
 
     private static final Pattern ITEM_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9/._-]+");
     private static final java.util.Set<String> OUTPUT_KINDS = java.util.Set.of("chest", "double_chest", "barrel");
@@ -37,12 +47,14 @@ public final class CatalogStore {
     private final Path chestFile;
     private final Path outputFile;
     private final Path inputFile;
+    private final MixedChestStore mixed;
 
     public CatalogStore(Path worldDirectory) {
         file = worldDirectory.resolve("b23-csa/catalog.properties");
         chestFile = worldDirectory.resolve("b23-csa/category-chests.properties");
         outputFile = worldDirectory.resolve("b23-csa/output-chest.properties");
         inputFile = worldDirectory.resolve("b23-csa/input-chest.properties");
+        mixed = new MixedChestStore(worldDirectory);
     }
 
     public static boolean validName(String input) {
@@ -75,6 +87,17 @@ public final class CatalogStore {
         return true;
     }
 
+    /** Deletes rules and bindings only; never opens containers or changes world blocks/items. */
+    public boolean deleteCategory(String region, String category) throws IOException {
+        Key target = key(region, category);
+        var entries = read();
+        var bindings = readChests();
+        boolean existed = entries.containsKey(target);
+        if (bindings.remove(target) != null) writeChests(bindings);
+        if (entries.remove(target) != null) write(entries);
+        return existed;
+    }
+
     /** Adds item ids in order, skipping duplicates. Returns how many were newly added. */
     public int addItems(String region, String category, Collection<String> itemIds) throws IOException {
         Key key = key(region, category);
@@ -97,15 +120,65 @@ public final class CatalogStore {
         return added;
     }
 
+    /** Removes matching item rules only; leaves category and container bindings intact. */
+    public int removeItems(String region, String category, Collection<String> ids) throws IOException {
+        Key key = key(region, category);
+        var entries = read();
+        List<String> current = entries.get(key);
+        if (current == null) throw new IllegalArgumentException("Unknown category");
+        var removal = new HashSet<String>();
+        for (String id : ids) removal.add(checkedItem(id));
+        var remaining = current.stream().filter(id -> !removal.contains(id)).toList();
+        int removed = current.size() - remaining.size();
+        if (removed > 0) {
+            entries.put(key, remaining);
+            write(entries);
+        }
+        return removed;
+    }
+
     public List<BoundChest> chests(String region, String category) throws IOException {
-        return readChests().getOrDefault(key(region, category), List.of());
+        return readChests().getOrDefault(key(region, category), List.of()).stream().map(ChestEntry::chest).toList();
     }
 
     /** All recorded bindings in a warehouse, read from a single file snapshot. */
     public List<BoundChest> warehouseChests(String region) throws IOException {
         String name = checkedName(region, "Region");
         return readChests().entrySet().stream().filter(entry -> entry.getKey().region().equals(name))
-                .flatMap(entry -> entry.getValue().stream()).distinct().toList();
+                .flatMap(entry -> entry.getValue().stream()).map(ChestEntry::chest).distinct().toList();
+    }
+
+    /** Explicit roles only; unclassified in-region containers remain implicitly mixed. */
+    public List<BoundChest> mixedChests(String region) throws IOException {
+        return mixed.chests(checkedName(region, "Region"));
+    }
+
+    /** Shared scope for stock reads, sorting, intake and retrieval, including out-of-region mixed storage. */
+    public List<BoundChest> warehouseStorageChests(String region) throws IOException {
+        var result = new LinkedHashMap<ChestKey, BoundChest>();
+        for (var chest : warehouseChests(region)) result.put(chest.key(), chest);
+        for (var chest : mixedChests(region)) result.putIfAbsent(chest.key(), chest);
+        return List.copyOf(result.values());
+    }
+
+    public int addMixedChests(String region, Collection<BoundChest> chests) throws IOException {
+        return addMixedChests(region, chests, List.of());
+    }
+
+    /** Aliases are verified connected double-chest halves supplied by the game-side lookup. */
+    public int addMixedChests(String region, Collection<BoundChest> chests, Collection<ChestKey> aliases) throws IOException {
+        String name = checkedName(region, "Region");
+        var reserved = portScope(name).mixedStorageReserved();
+        for (var chest : chests) {
+            if (intersects(MixedChestStore.aliases(chest, aliases), reserved)) {
+                throw new IllegalArgumentException("Mixed chest already in use");
+            }
+        }
+        return mixed.add(name, chests, aliases);
+    }
+
+    public boolean removeMixedChest(String region, ChestKey chest) throws IOException {
+        return mixed.remove(checkedName(region, "Region"), chest);
     }
 
     /**
@@ -124,42 +197,48 @@ public final class CatalogStore {
                          Collection<ChestKey> aliases) throws IOException {
         Key target = key(region, category);
         if (!read().containsKey(target)) throw new IllegalArgumentException("Unknown category");
-        var requestedByKey = new LinkedHashMap<ChestKey, BoundChest>();
+        var requestedByKey = new LinkedHashMap<ChestKey, ChestEntry>();
         for (BoundChest chest : chests) {
             Objects.requireNonNull(chest, "chest");
             Objects.requireNonNull(chest.key(), "chest key");
             if (!KINDS.contains(chest.kind())) throw new IllegalArgumentException("Invalid chest kind: " + chest.kind());
-            requestedByKey.put(chest.key(), chest);
+            requestedByKey.put(chest.key(), ChestEntry.of(chest, aliases));
         }
         var requested = List.copyOf(requestedByKey.values());
         var removal = new java.util.HashSet<ChestKey>(requestedByKey.keySet());
         removal.addAll(aliases);
         if (intersects(removal, keys(readPorts(inputFile)))) throw new IllegalArgumentException("Input chest already in use");
+        if (intersects(removal, mixed.keysExcept(null))) throw new IllegalArgumentException("Mixed chest already in use");
         var entries = readChests();
-        List<BoundChest> currentTarget = entries.getOrDefault(target, List.of());
+        List<ChestEntry> currentTarget = entries.getOrDefault(target, List.of());
         int added = 0;
-        for (BoundChest chest : requested) {
-            boolean present = currentTarget.stream().anyMatch(item ->
-                    item.key().equals(chest.key()) && item.kind().equals(chest.kind()));
+        for (ChestEntry chest : requested) {
+            boolean present = currentTarget.stream().anyMatch(item -> item.chest().equals(chest.chest()));
             if (!present) added++;
         }
         boolean changed = false;
         for (var entry : new ArrayList<>(entries.entrySet())) {
             if (entry.getKey().equals(target) || !entry.getKey().region().equals(target.region())) continue;
-            var remaining = entry.getValue().stream().filter(item -> !removal.contains(item.key())).toList();
+            var remaining = entry.getValue().stream().filter(item -> !intersects(removal, item.keys())).toList();
             if (remaining.size() != entry.getValue().size()) {
                 entries.put(entry.getKey(), remaining);
                 changed = true;
             }
         }
-        if (added > 0) {
-            var merged = new ArrayList<BoundChest>();
-            for (BoundChest item : entries.getOrDefault(target, List.of())) {
-                if (!removal.contains(item.key())) merged.add(item);
+        if (!requested.isEmpty()) {
+            var merged = new ArrayList<ChestEntry>();
+            for (ChestEntry item : currentTarget) {
+                var replacement = requestedByKey.get(item.chest().key());
+                if (replacement != null) {
+                    // A caller without alias information must not erase a known half on a repeat bind.
+                    merged.add(replacement.chest().equals(item.chest()) && replacement.keys().size() == 1 ? item : replacement);
+                } else if (!intersects(removal, item.keys())) merged.add(item);
             }
-            merged.addAll(requested);
+            for (ChestEntry item : requested) {
+                if (merged.stream().noneMatch(old -> old.chest().key().equals(item.chest().key()))) merged.add(item);
+            }
             entries.put(target, List.copyOf(merged));
-            changed = true;
+            changed |= !merged.equals(currentTarget);
         }
         if (changed) writeChests(entries);
         return added;
@@ -172,9 +251,9 @@ public final class CatalogStore {
         Objects.requireNonNull(chest, "chest");
         var result = new ArrayList<ChestBinding>();
         for (var entry : readChests().entrySet()) {
-            for (BoundChest bound : entry.getValue()) {
-                if (bound.key().equals(chest)) {
-                    result.add(new ChestBinding(entry.getKey().region(), entry.getKey().category(), bound.kind()));
+            for (ChestEntry bound : entry.getValue()) {
+                if (bound.chest().key().equals(chest)) {
+                    result.add(new ChestBinding(entry.getKey().region(), entry.getKey().category(), bound.chest().kind()));
                 }
             }
         }
@@ -184,9 +263,9 @@ public final class CatalogStore {
     public boolean removeChest(String region, String category, ChestKey chest) throws IOException {
         Key key = key(region, category);
         var entries = readChests();
-        List<BoundChest> current = entries.get(key);
+        List<ChestEntry> current = entries.get(key);
         if (current == null) return false;
-        var remaining = current.stream().filter(item -> !item.key().equals(Objects.requireNonNull(chest, "chest"))).toList();
+        var remaining = current.stream().filter(item -> !item.chest().key().equals(Objects.requireNonNull(chest, "chest"))).toList();
         if (remaining.size() == current.size()) return false;
         entries.put(key, remaining);
         writeChests(entries);
@@ -201,11 +280,17 @@ public final class CatalogStore {
         return port(region, inputFile);
     }
 
-    public record PortScope(Set<ChestKey> inputs, Set<ChestKey> foreignInputs, Set<ChestKey> outputs, Set<ChestKey> classified) {
+    public record PortScope(Set<ChestKey> inputs, Set<ChestKey> foreignInputs, Set<ChestKey> outputs,
+                            Set<ChestKey> classified, Set<ChestKey> foreignMixed) {
+        public PortScope(Set<ChestKey> inputs, Set<ChestKey> foreignInputs, Set<ChestKey> outputs, Set<ChestKey> classified) {
+            this(inputs, foreignInputs, outputs, classified, Set.of());
+        }
+
         public Set<ChestKey> mixedStorageReserved() {
             var reserved = new HashSet<>(inputs);
             reserved.addAll(outputs);
             reserved.addAll(classified);
+            reserved.addAll(foreignMixed);
             return Set.copyOf(reserved);
         }
     }
@@ -214,20 +299,20 @@ public final class CatalogStore {
         String name = checkedName(region, "Region");
         var inputs = readPorts(inputFile);
         var foreign = new HashSet<ChestKey>();
-        inputs.forEach((warehouse, chest) -> { if (!warehouse.equals(name)) foreign.add(chest.key()); });
+        inputs.forEach((warehouse, chest) -> { if (!warehouse.equals(name)) foreign.addAll(chest.keys()); });
         var classified = new HashSet<ChestKey>();
-        readChests().values().forEach(boxes -> boxes.forEach(box -> classified.add(box.key())));
-        return new PortScope(keys(inputs), Set.copyOf(foreign), keys(readPorts(outputFile)), Set.copyOf(classified));
+        readChests().values().forEach(boxes -> boxes.forEach(box -> classified.addAll(box.keys())));
+        return new PortScope(keys(inputs), Set.copyOf(foreign), keys(readPorts(outputFile)), Set.copyOf(classified), mixed.keysExcept(name));
     }
 
-    private static Set<ChestKey> keys(Map<String, BoundChest> ports) {
+    private static Set<ChestKey> keys(Map<String, ChestEntry> ports) {
         var keys = new HashSet<ChestKey>();
-        ports.values().forEach(box -> keys.add(box.key()));
+        ports.values().forEach(box -> keys.addAll(box.keys()));
         return Set.copyOf(keys);
     }
 
     private Optional<BoundChest> port(String region, Path file) throws IOException {
-        return Optional.ofNullable(readPorts(file).get(checkedName(region, "Region")));
+        return Optional.ofNullable(readPorts(file).get(checkedName(region, "Region"))).map(ChestEntry::chest);
     }
 
     public void setOutputChest(String region, BoundChest chest) throws IOException {
@@ -258,8 +343,12 @@ public final class CatalogStore {
                 || intersects(candidate, scope.classified()) : intersects(candidate, scope.inputs())) {
             throw new IllegalArgumentException("Port chest already in use");
         }
+        if (intersects(candidate, mixed.keysExcept(null))) throw new IllegalArgumentException("Mixed chest already in use");
         var entries = readPorts(file);
-        entries.put(name, chest);
+        var replacement = ChestEntry.of(chest, aliases);
+        var old = entries.get(name);
+        if (old != null && old.chest().equals(chest) && replacement.keys().size() == 1) replacement = old;
+        entries.put(name, replacement);
         writePorts(entries, file);
     }
 
@@ -288,24 +377,23 @@ public final class CatalogStore {
                 changed = true;
             }
         }
-        return changed;
+        return mixed.deleteRegion(name) || changed;
     }
 
-    private Map<String, BoundChest> readPorts(Path file) throws IOException {
+    private Map<String, ChestEntry> readPorts(Path file) throws IOException {
         var values = new Properties();
-        var entries = new LinkedHashMap<String, BoundChest>();
+        var entries = new LinkedHashMap<String, ChestEntry>();
         try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             values.load(reader);
             for (String rawKey : values.stringPropertyNames()) {
                 String region = checkedName(URLDecoder.decode(rawKey, StandardCharsets.UTF_8), "Region");
                 String raw = values.getProperty(rawKey).strip();
                 if (raw.isEmpty()) continue;
-                String[] fields = raw.split(",", -1);
-                if (fields.length != 5 || !OUTPUT_KINDS.contains(fields[4])) {
+                var chest = decodeChestEntry(raw);
+                if (!OUTPUT_KINDS.contains(chest.chest().kind())) {
                     throw new IllegalArgumentException("Invalid warehouse port entry");
                 }
-                String key = String.join(",", fields[0], fields[1], fields[2], fields[3]);
-                entries.put(region, new BoundChest(ChestKey.decode(key), fields[4]));
+                entries.put(region, chest);
             }
         } catch (NoSuchFileException missing) {
             return entries;
@@ -315,11 +403,11 @@ public final class CatalogStore {
         return entries;
     }
 
-    private void writePorts(Map<String, BoundChest> entries, Path file) throws IOException {
+    private void writePorts(Map<String, ChestEntry> entries, Path file) throws IOException {
         var values = new Properties();
         for (var entry : entries.entrySet()) {
             values.setProperty(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8),
-                    entry.getValue().key().encode() + "," + entry.getValue().kind());
+                    entry.getValue().encode());
         }
         store(values, "B23-CSA warehouse ports", file, "warehouse-port-");
     }
@@ -371,19 +459,19 @@ public final class CatalogStore {
         store(values, "B23-CSA warehouse category catalog", file, "catalog-");
     }
 
-    private Map<Key, List<BoundChest>> readChests() throws IOException {
+    private Map<Key, List<ChestEntry>> readChests() throws IOException {
         var values = new Properties();
-        var entries = new LinkedHashMap<Key, List<BoundChest>>();
+        var entries = new LinkedHashMap<Key, List<ChestEntry>>();
         try (var reader = Files.newBufferedReader(chestFile, StandardCharsets.UTF_8)) {
             values.load(reader);
             for (String rawKey : values.stringPropertyNames()) {
                 Key key = decodeKey(rawKey);
-                var chests = new ArrayList<BoundChest>();
+                var chests = new ArrayList<ChestEntry>();
                 String value = values.getProperty(rawKey).strip();
                 if (!value.isEmpty()) {
                     for (String raw : value.split(";", -1)) {
-                        BoundChest chest = decodeChest(raw.strip());
-                        boolean duplicate = chests.stream().anyMatch(item -> item.key().equals(chest.key()));
+                        var chest = decodeChestEntry(raw.strip());
+                        boolean duplicate = chests.stream().anyMatch(item -> item.chest().key().equals(chest.chest().key()));
                         if (duplicate) throw new IllegalArgumentException("Duplicate chest position");
                         chests.add(chest);
                     }
@@ -398,6 +486,16 @@ public final class CatalogStore {
         return entries;
     }
 
+    private static ChestEntry decodeChestEntry(String raw) {
+        String[] parts = raw.split("~", -1);
+        var chest = decodeChest(parts[0]);
+        if (parts.length == 1) return ChestEntry.of(chest, List.of());
+        if (parts.length != 2 || !chest.kind().equals("double_chest")) throw new IllegalArgumentException("Invalid chest alias");
+        var half = ChestKey.decode(parts[1]);
+        if (!MixedChestStore.neighbor(chest.key(), half)) throw new IllegalArgumentException("Invalid chest alias");
+        return ChestEntry.of(chest, List.of(half));
+    }
+
     private static BoundChest decodeChest(String raw) {
         String[] fields = raw.split(",", -1);
         if (fields.length == 4) return new BoundChest(ChestKey.decode(raw), "container");
@@ -408,13 +506,13 @@ public final class CatalogStore {
         return new BoundChest(ChestKey.decode(key), kind);
     }
 
-    private void writeChests(Map<Key, List<BoundChest>> entries) throws IOException {
+    private void writeChests(Map<Key, List<ChestEntry>> entries) throws IOException {
         var values = new Properties();
         for (var entry : entries.entrySet()) {
             if (entry.getValue().isEmpty()) continue;
             var encoded = new ArrayList<String>();
-            for (BoundChest chest : entry.getValue()) {
-                encoded.add(chest.key().encode() + "," + chest.kind());
+            for (ChestEntry chest : entry.getValue()) {
+                encoded.add(chest.encode());
             }
             values.setProperty(encodedKey(entry.getKey()), String.join(";", encoded));
         }

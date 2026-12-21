@@ -7,23 +7,22 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-final class CategoryItemsScreen extends Screen {
+final class CategoryItemsScreen extends AppearanceScreenBase {
     private static final int CELL_HEIGHT = 22;
     private final CatalogStore catalog;
     private final String region;
     private final String category;
     private final BooleanSupplier valid;
     private final Runnable back;
+    private final WarehouseItemView.Removal removal = new WarehouseItemView.Removal();
     private List<String> items = List.of();
     private List<CatalogStore.BoundChest> chests = List.of();
     private Component status;
     private int statusColor;
-    private int page, cols, rows, pageSize, cellW, left, top, inner, footer, gridTop;
-    private boolean compact;
-    private Button previous, next, chestsButton;
+    private int page, cols, pageSize, cellW, left, top, inner, footer, gridTop;
+    private boolean readFailed;
 
     CategoryItemsScreen(CatalogStore catalog, String region, String category, BooleanSupplier valid, Runnable back,
                         Component status, int statusColor) {
@@ -38,49 +37,99 @@ final class CategoryItemsScreen extends Screen {
         reload();
     }
 
-    @Override
-    protected void init() {
+    @Override protected void initMenu() {
+        if (!valid.getAsBoolean()) return;
         var frame = Layout.frame(width, height);
         left = frame.left() + 12;
         inner = Math.max(160, frame.width() - 24);
         top = frame.top();
-        footer = frame.top() + frame.height() - 26;
-        compact = Layout.compact(frame.height());
-        gridTop = top + Layout.categoryGridTop(frame.height(), inner);
+        footer = top + frame.height() - 26;
+        var layout = Layout.categoryRules(left, top, inner, footer);
+        gridTop = layout.gridTop();
         cols = Layout.columns(inner, 132);
-        cellW = Math.max(80, inner / cols);
-        rows = Layout.rows(footer, gridTop, CELL_HEIGHT);
-        pageSize = cols * rows;
-        page = Math.min(page, pages() - 1);
-
-        int gap = 4;
-        boolean singleRow = compact && inner >= 240;
-        int firstAction = top + (compact ? 23 : 34);
-        int buttonW = (inner - gap * (singleRow ? 3 : 1)) / (singleRow ? 4 : 2);
-        int secondRow = singleRow ? firstAction : firstAction + 23;
-        int secondX = singleRow ? left + 2 * (buttonW + gap) : left;
-        button("items.add", left, firstAction, buttonW, this::pickItems);
-        button("items.add_chests", left + buttonW + gap, firstAction, buttonW, this::pickChests);
-        chestsButton = button("items.view_chests", secondX, secondRow, buttonW, this::viewChests);
-        button("items.delete_chests", secondX + buttonW + gap, secondRow, buttonW, this::viewChests)
-                .active = !chests.isEmpty();
-        int nav = Math.min(70, (inner - 84) / 2);
-        previous = button("region.previous", left, footer, nav, () -> { page--; updateNavigation(); });
-        next = button("region.next", left + nav + 4, footer, nav, () -> { page++; updateNavigation(); });
-        button("region.back", left + inner - 76, footer, 76, this::onClose);
-        updateNavigation();
-        updateButtons();
+        cellW = inner / cols;
+        pageSize = cols * layout.rows();
+        var visiblePage = WarehouseItemView.rulePage(items, page, pageSize);
+        page = visiblePage.number();
+        button(Ui.tr("items.add"), layout.actions().get(0), this::pickItems).active = !readFailed;
+        button(Ui.tr("items.add_chests"), layout.actions().get(1), this::pickChests).active = !readFailed;
+        button(Ui.tr("items.view_chests", chests.size()), layout.actions().get(2), this::viewChests);
+        button(Ui.tr("items.delete_chests"), layout.actions().get(3), this::viewChests).active = !chests.isEmpty();
+        int selected = removal.targets(items).size();
+        boolean armed = removal.armed();
+        var remove = button(Ui.tr("items.remove_selected", selected), layout.remove(), this::removeItems);
+        remove.active = selected > 0 && !readFailed && !armed;
+        remove.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Ui.tr("items.remove_rules_only")));
+        // Use a different hit target so a double-click cannot authorize deletion.
+        var confirm = button(Ui.tr("items.remove_confirm", selected), layout.confirm(), this::removeItems);
+        confirm.active = armed && selected > 0 && !readFailed;
+        confirm.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Ui.tr("items.remove_rules_only")));
+        button(Ui.tr("items.remove_cancel"), layout.cancel(), () -> {
+            removal.clear(); status = Component.empty(); statusColor = MenuTheme.MUTED; rebuildWidgets();
+        }).active = selected > 0;
+        int nav = Math.min(60, (inner - 100) / 2);
+        button(Ui.tr("region.previous"), new Layout.Rect(left, footer, nav, 20), () -> {
+            page--; disarm(); rebuildWidgets();
+        }).active = page > 0;
+        button(Ui.tr("region.next"), new Layout.Rect(left + nav + 4, footer, nav, 20), () -> {
+            page++; disarm(); rebuildWidgets();
+        }).active = page + 1 < pages();
+        button(Ui.tr("region.back"), new Layout.Rect(left + inner - 76, footer, 76, 20), this::onClose);
+        for (int i = 0; i < visiblePage.items().size(); i++) {
+            String id = visiblePage.items().get(i);
+            int bx = left + (i % cols) * cellW + cellW - 21;
+            int by = gridTop + (i / cols) * CELL_HEIGHT;
+            var select = button(Component.literal(removal.contains(id) ? "✓" : "+"),
+                    new Layout.Rect(bx, by + 1, 18, 18), () -> {
+                        disarm(); removal.toggle(id, items); rebuildWidgets();
+                    });
+            select.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Ui.tr("items.remove_select", ItemCatalog.displayName(id))));
+        }
     }
 
-    private Button button(String key, int x, int y, int w, Runnable click) {
-        return addRenderableWidget(MenuTheme.button(Ui.tr(key), ignored -> {
+    private Button button(Component label, Layout.Rect bounds, Runnable click) {
+        return addRenderableWidget(MenuTheme.button(label, source -> {
+            if (minecraft.gui.screen() != this || !children().contains(source)) return;
             if (valid.getAsBoolean()) click.run();
             else minecraft.gui.setScreen(null);
-        }).bounds(x, y, Math.max(24, w), 20).build());
+        }).bounds(bounds.x(), bounds.y(), bounds.width(), bounds.height()).build());
+    }
+
+    private void disarm() {
+        if (removal.armed()) {
+            removal.disarm();
+            status = Component.empty();
+            statusColor = MenuTheme.MUTED;
+        }
+    }
+
+    private void removeItems() {
+        if (!valid.getAsBoolean() || readFailed) return;
+        var targets = removal.request(items);
+        if (targets.isEmpty()) {
+            if (removal.armed()) {
+                status = Ui.tr("items.remove_rules_only");
+                statusColor = MenuTheme.ERROR;
+                rebuildWidgets();
+            }
+            return;
+        }
+        try {
+            int count = catalog.removeItems(region, category, targets);
+            removal.clear();
+            reload();
+            if (!readFailed) { status = Ui.tr("items.removed", count); statusColor = MenuTheme.SUCCESS; }
+        } catch (IOException | IllegalArgumentException failure) {
+            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not remove category item rules", failure);
+            status = Ui.tr("items.write_error");
+            statusColor = MenuTheme.ERROR;
+        }
+        rebuildWidgets(); // Clamp last-page deletion and bind every row to its current id.
     }
 
     private void reload() {
         if (!valid.getAsBoolean()) return;
+        readFailed = false;
         try {
             items = catalog.items(region, category);
             chests = catalog.chests(region, category);
@@ -88,75 +137,55 @@ final class CategoryItemsScreen extends Screen {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not access category entries", failure);
             status = Ui.tr("items.read_error");
             statusColor = MenuTheme.ERROR;
-            items = List.of();
-            chests = List.of();
+            readFailed = true;
+            items = List.of(); chests = List.of();
         }
     }
 
     private void pickItems() {
-        if (!valid.getAsBoolean()) return;
-        var existing = new HashSet<>(items);
-        minecraft.gui.setScreen(new ItemPickerScreen(catalog, region, category, existing, valid, back));
+        minecraft.gui.setScreen(new ItemPickerScreen(catalog, region, category, new HashSet<>(items), valid, back));
     }
-
-    private void pickChests() {
-        if (!valid.getAsBoolean()) return;
-        ChestFlow.begin(minecraft, catalog, region, category, back);
-    }
-
+    private void pickChests() { ChestFlow.begin(minecraft, catalog, region, category, back); }
     private void viewChests() {
-        if (!valid.getAsBoolean()) return;
         minecraft.gui.setScreen(new CategoryChestsScreen(catalog, region, category, valid,
                 () -> minecraft.gui.setScreen(new CategoryItemsScreen(catalog, region, category, valid, back,
-                        Component.empty(), MenuTheme.MUTED)),
-                Component.empty(), MenuTheme.MUTED));
+                        Component.empty(), MenuTheme.MUTED)), Component.empty(), MenuTheme.MUTED));
     }
-
     private int pages() { return items.isEmpty() || pageSize == 0 ? 1 : 1 + (items.size() - 1) / pageSize; }
-
-    private void updateNavigation() {
-        previous.active = page > 0;
-        next.active = page + 1 < pages();
-    }
-
-    private void updateButtons() {
-        chestsButton.setMessage(Ui.tr("items.view_chests", chests.size()));
-    }
-
     @Override public void tick() { if (!valid.getAsBoolean()) minecraft.gui.setScreen(null); }
-    @Override public void onClose() { if (valid.getAsBoolean()) back.run(); else minecraft.gui.setScreen(null); }
+    @Override public void onClose() {
+        if (!valid.getAsBoolean()) minecraft.gui.setScreen(null);
+        else if (removal.armed()) { disarm(); rebuildWidgets(); }
+        else back.run();
+    }
 
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    @Override protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
-        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
-        if (!compact) line(graphics, Ui.text("categories.region", region), top + 24, MenuTheme.MUTED);
+        MenuTheme.centeredText(graphics, font, title, width / 2, top + 8, MenuTheme.TEXT);
+        line(graphics, Ui.text("categories.region", region), top + 20, MenuTheme.MUTED);
         String summary = status.getString();
-        int statusY = gridTop - (compact && inner < 240 ? 11 : 13);
-        line(graphics, summary.isEmpty()
-                ? (items.isEmpty() ? Ui.text("items.empty") : Ui.text("items.count", items.size()))
-                : summary, statusY, statusColor);
+        line(graphics, summary.isEmpty() ? (items.isEmpty() ? Ui.text("items.empty") : Ui.text("items.count", items.size()))
+                : summary, gridTop - 11, statusColor);
+        if (!summary.isEmpty() && mouseX >= left && mouseX < left + inner && mouseY >= gridTop - 11 && mouseY < gridTop)
+            MenuTheme.tooltip(graphics, status, mouseX, mouseY);
         int first = page * pageSize;
         for (int i = 0; i < pageSize && first + i < items.size(); i++) {
-            int col = i % cols;
-            int row = i / cols;
-            int x = left + col * cellW;
-            int y = gridTop + row * CELL_HEIGHT;
+            int bx = left + (i % cols) * cellW;
+            int by = gridTop + (i / cols) * CELL_HEIGHT;
             String id = items.get(first + i);
             String name = ItemCatalog.displayName(id);
-            MenuTheme.slot(graphics, x + 1, y, x + cellW - 2, y + CELL_HEIGHT - 2,
-                    (row & 1) == 0 ? MenuTheme.SLOT : MenuTheme.SIDEBAR, false);
+            boolean selected = removal.contains(id);
+            MenuTheme.slot(graphics, bx + 1, by, bx + cellW - 2, by + CELL_HEIGHT - 2,
+                    selected ? MenuTheme.SELECTED : MenuTheme.SLOT, selected);
             var stack = ItemCatalog.stack(id);
-            if (stack != null && !stack.isEmpty()) graphics.item(stack, x + 4, y + 2);
-            graphics.text(font, font.plainSubstrByWidth(name, cellW - 28), x + 24, y + 6, MenuTheme.TEXT);
-            if (mouseX >= x && mouseX < x + cellW && mouseY >= y && mouseY < y + CELL_HEIGHT - 2) {
-                graphics.setTooltipForNextFrame(Component.literal(name + " — " + id), mouseX, mouseY);
-            }
+            if (stack != null && !stack.isEmpty()) MenuTheme.item(graphics, stack, bx + 4, by + 2);
+            MenuTheme.text(graphics, font, MenuTheme.fit(font, name, cellW - MenuTheme.itemLabelOffset() - 25), bx + MenuTheme.itemLabelOffset(), by + 6, MenuTheme.TEXT);
+            if (mouseX >= bx && mouseX < bx + cellW - 22 && mouseY >= by && mouseY < by + CELL_HEIGHT - 2)
+                MenuTheme.tooltip(graphics, Component.literal(name + " — " + id), mouseX, mouseY);
         }
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+        super.drawMenu(graphics, mouseX, mouseY, partialTick);
     }
-
     private void line(GuiGraphicsExtractor graphics, String value, int y, int color) {
-        graphics.text(font, font.plainSubstrByWidth(value, inner), left, y, color);
+        MenuTheme.text(graphics, font, MenuTheme.fit(font, value, inner), left, y, color);
     }
 }

@@ -74,6 +74,9 @@ def main():
                                 ("storage.WarehouseRegionTest", "regions"), ("client.RegionSelectionTest", "selection"),
                                 ("client.L10nTest", "l10n"), ("storage.CatalogStoreTest", "catalog"),
                                 ("client.ItemIndexTest", "itemindex"),
+                                ("client.WarehouseItemViewTest", "inventory-view"),
+                                ("client.LayoutTest", "layout"),
+                                ("client.AppearanceTest", "appearance"),
                                 ("client.AuditNoticeSettingsTest", "audit"),
                                 ("client.AuditIssuesTest", "audit-issues"),
                                 ("client.WarehouseStockTest", "warehouse-stock"),
@@ -92,6 +95,12 @@ def main():
         if not re.search(r"keyPress\(long, int, net\.minecraft\.client\.input\.KeyEvent\);\s+descriptor: "
                          r"\(JILnet/minecraft/client/input/KeyEvent;\)V", target):
             raise RuntimeError("Missing 26.3 keyboard injection target")
+        graphics = run("javap", "-p", "-s", "-classpath", game, "net.minecraft.client.gui.GuiGraphicsExtractor",
+                       capture_output=True, text=True, encoding="utf-8").stdout
+        if not re.search(r"setPreeditOverlay\([^)]*\);\s+descriptor: \(Lnet/minecraft/client/gui/components/Renderable;\)V", graphics):
+            raise RuntimeError("Missing 26.3 IME overlay injection target")
+        if not re.search(r"setTooltipForNextFrameInternal\([^)]*\);\s+descriptor: \(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;ZZ\)V", graphics):
+            raise RuntimeError("Missing 26.3 tooltip injection target")
         mouse = run("javap", "-s", "-classpath", game, "net.minecraft.client.MouseHandler",
                     capture_output=True, text=True, encoding="utf-8").stdout
         if not re.search(r"onButton\(long, net\.minecraft\.client\.input\.MouseButtonInfo, int\);\s+descriptor: "

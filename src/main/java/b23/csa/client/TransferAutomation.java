@@ -129,7 +129,10 @@ public final class TransferAutomation {
     private OpenReceipt receipt;
     private AbstractContainerMenu authorizedMenu;
     private AbstractContainerMenu authorizedServerMenu;
-    private static volatile AbstractContainerMenu observedSortMenu;
+    private record ObservedMenu(AbstractContainerMenu menu, TransferStackKeys keys) {}
+    private static volatile ObservedMenu observedSortMenu;
+    private TransferStackKeys stackKeys = new TransferStackKeys();
+    private List<CatalogStore.BoundChest> explicitMixed = List.of();
 
     private record OpenReceipt(int id, ContainerLookup.Found target, AbstractContainerMenu serverMenu) {}
 
@@ -147,10 +150,11 @@ public final class TransferAutomation {
     private void setJob(CatalogStore.BoundChest destination, List<WarehouseOrder.Line> order) {
         output = destination;
         orderSize = order.size();
-        trip = new TransferTrip(order, TransferAutomation::stackLimit);
+        trip = new TransferTrip(order, this::stackLimit);
     }
 
-    private static int stackLimit(String id) {
+    private int stackLimit(String id) {
+        if (TransferStackKeys.variant(id)) return stackKeys.variantLimit(id);
         ItemStack icon = ItemCatalog.stack(id);
         return icon == null || !icon.isStackable() ? 1 : icon.getMaxStackSize();
     }
@@ -164,15 +168,17 @@ public final class TransferAutomation {
         var player = client.player;
         if (server == null || server.isPublished() || level == null || player == null || client.gui.overlay() != null
                 || player.isSpectator()) return Ui.text("transfer.unavailable");
-        if (order.isEmpty() || order.stream().anyMatch(line -> line.count() <= 0 || line.item().isBlank())
+        if (order.isEmpty() || order.stream().anyMatch(line -> line.count() <= 0 || line.item().isBlank() || TransferStackKeys.variant(line.item()))
                 || order.stream().map(WarehouseOrder.Line::item).distinct().count() != order.size()) {
             return Ui.text("transfer.invalid");
         }
         CatalogStore.BoundChest output;
         CatalogStore.PortScope ports;
+        List<CatalogStore.BoundChest> mixed;
         try {
             output = catalog.outputChest(region).orElse(null);
             ports = catalog.portScope(region);
+            mixed = catalog.mixedChests(region);
         } catch (IOException failure) {
             System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not read output chest", failure);
             return Ui.text("transfer.unavailable");
@@ -180,6 +186,7 @@ public final class TransferAutomation {
         if (output == null || !output.equals(expectedOutput)) return Ui.text("order.set_output");
         current = new TransferAutomation(server, level, catalog, region, bounds);
         current.ports = ports;
+        current.explicitMixed = mixed;
         current.setJob(output, order);
         current.message(client, Ui.text("transfer.batch_start", order.size(), position(output.key())), true);
         return null;
@@ -189,6 +196,13 @@ public final class TransferAutomation {
                             TransferSupplyReader.SortInventory inventory, Map<String, java.util.Set<String>> rules,
                             List<TransferSupplyReader.SortBinding> bindings, CatalogStore.BoundChest output,
                             CatalogStore.BoundChest input, CatalogStore.PortScope ports, boolean intake) {
+        return startSort(client, catalog, region, bounds, inventory, rules, bindings, List.of(), output, input, ports, intake);
+    }
+
+    static String startSort(Minecraft client, CatalogStore catalog, String region, WarehouseRegion bounds,
+                            TransferSupplyReader.SortInventory inventory, Map<String, java.util.Set<String>> rules,
+                            List<TransferSupplyReader.SortBinding> bindings, List<CatalogStore.BoundChest> explicitMixed,
+                            CatalogStore.BoundChest output, CatalogStore.BoundChest input, CatalogStore.PortScope ports, boolean intake) {
         if (current != null) return Ui.text("transfer.busy");
         var server = client.getSingleplayerServer();
         var level = client.level;
@@ -199,6 +213,7 @@ public final class TransferAutomation {
         var task = new TransferAutomation(server, level, catalog, region, bounds);
         task.sortRules = Map.copyOf(rules);
         task.sortBindings = List.copyOf(bindings);
+        task.explicitMixed = List.copyOf(explicitMixed);
         task.sortOutput = output;
         task.warehouseInput = input;
         task.ports = ports;
@@ -212,10 +227,11 @@ public final class TransferAutomation {
     }
 
     private void planSort(TransferSupplyReader.SortInventory inventory) {
+        stackKeys = inventory.keys();
         java.util.function.BiPredicate<ChestKey, ChestKey> eligible =
                 (from, to) -> !blockedSortPairs.contains(new SortPair(from, to));
-        var plan = intake ? WarehouseSort.intake(inventory.intake(), inventory.boxes(), sortRules, TransferAutomation::stackLimit, eligible)
-                : WarehouseSort.plan(inventory.boxes(), sortRules, TransferAutomation::stackLimit, eligible);
+        var plan = intake ? WarehouseSort.intake(inventory.intake(), inventory.boxes(), sortRules, this::stackLimit, eligible, stackKeys::ruleItems)
+                : WarehouseSort.plan(inventory.boxes(), sortRules, this::stackLimit, eligible, stackKeys::ruleItems);
         sortLeft = plan.left() + inventory.retained();
         sortSkipped = inventory.skipped();
         sortJobs.clear();
@@ -229,7 +245,7 @@ public final class TransferAutomation {
         intakeRoutes = List.copyOf(sortJobs);
         intakeBatch = new IntakeBatch(intakeRoutes.stream()
                 .map(job -> new WarehouseSort.Move(job.from().key(), job.to().key(), job.items())).toList(),
-                TransferAutomation::stackLimit);
+                this::stackLimit);
         trip = intakeBatch.cargo();
         intakeStop = null;
         intakeStands = null;
@@ -275,7 +291,7 @@ public final class TransferAutomation {
 
     private void replanIntake() {
         sortedDelivered += trip.delivered();
-        trip = new TransferTrip(List.of(), TransferAutomation::stackLimit);
+        trip = new TransferTrip(List.of(), this::stackLimit);
         intakeStop = null;
         resetApproach();
         enter(State.SORT_REPLAN);
@@ -287,7 +303,7 @@ public final class TransferAutomation {
         blockedSortPairs.add(new SortPair(rejected.from().key(), rejected.to().key()));
         if (intake) { replanIntake(); return; }
         sortedDelivered += trip.delivered();
-        trip = new TransferTrip(List.of(), TransferAutomation::stackLimit);
+        trip = new TransferTrip(List.of(), this::stackLimit);
         sortJob = null;
         resetApproach();
         enter(State.SORT_REPLAN);
@@ -295,7 +311,7 @@ public final class TransferAutomation {
 
     private void tickSortReplan(Minecraft client) {
         if (cancelRequested) { finishCancelled(client); return; }
-        if (stateTicks == 1) TransferSupplyReader.requestSort(client, sortBindings, sortOutput, warehouseInput, ports, intake, bounds, inventory -> {
+        if (stateTicks == 1) TransferSupplyReader.requestSort(client, sortBindings, explicitMixed, sortOutput, warehouseInput, ports, intake, bounds, inventory -> {
             if (current != this || state != State.SORT_REPLAN) return;
             if (cancelRequested) { finishCancelled(client); return; }
             if (inventory == null) { fail(client, Ui.text("transfer.reason.failed")); return; }
@@ -355,16 +371,17 @@ public final class TransferAutomation {
     /** Calls vanilla once; observes the authoritative mutation while on the integrated-server thread. */
     public static void observeVanillaClick(ServerPlayer player, AbstractContainerMenu menu, int slot, int button, ContainerInput input) {
         int size = containerSize(menu);
-        if (menu != observedSortMenu || size <= 0 || (input != ContainerInput.QUICK_MOVE && input != ContainerInput.PICKUP)
+        var observed = observedSortMenu;
+        if (observed == null || menu != observed.menu() || size <= 0 || (input != ContainerInput.QUICK_MOVE && input != ContainerInput.PICKUP)
                 || !(player.level().getServer() instanceof IntegratedServer local) || local.isPublished()) {
             menu.clicked(slot, button, input, player);
             return;
         }
         var click = new TransferPlanner.Click(slot, button,
                 input == ContainerInput.QUICK_MOVE ? TransferPlanner.Action.QUICK_MOVE : TransferPlanner.Action.PICKUP);
-        var before = readView(menu, size);
+        var before = readView(menu, size, observed.keys());
         menu.clicked(slot, button, input, player);
-        var after = readView(menu, size);
+        var after = readView(menu, size, observed.keys());
         var uuid = player.getUUID();
         var client = Minecraft.getInstance();
         client.execute(() -> {
@@ -456,8 +473,8 @@ public final class TransferAutomation {
             var items = trip.outstanding().stream().map(WarehouseOrder.Line::item).collect(java.util.stream.Collectors.toUnmodifiableSet());
             var from = sortJob == null ? null : sortJob.from();
             var to = sortJob == null ? null : sortJob.to();
-            TransferSupplyReader.request(client, from == null ? warehouseChests() : List.of(binding(from)), items,
-                    level.dimension().identifier().toString(), output, bounds, from, to, ports.inputs(), intake, supply -> {
+            TransferSupplyReader.request(client, from == null ? warehouseChests() : List.of(binding(from)), explicitMixed, items,
+                    level.dimension().identifier().toString(), output, bounds, from, to, ports, intake, stackKeys, supply -> {
                         if (current != this || state != State.PREPARE) return;
                         onSupply(client, supply);
                     });
@@ -480,7 +497,7 @@ public final class TransferAutomation {
             long available = totals.getOrDefault(line.item(), 0L);
             if (available < line.count()) {
                 if (intake) { rejectSortRoute(); return; }
-                fail(client, ItemCatalog.displayName(line.item()) + ": " + Ui.text("transfer.reason.supply", line.count(), available));
+                fail(client, ItemCatalog.displayName(TransferStackKeys.base(line.item())) + ": " + Ui.text("transfer.reason.supply", line.count(), available));
                 return;
             }
         }
@@ -906,7 +923,7 @@ public final class TransferAutomation {
                     if (--menuWait > 0) return;
                     authorizedMenu = menu;
                     authorizedServerMenu = receipt.serverMenu();
-                    if (sortJob != null || intake) observedSortMenu = authorizedServerMenu;
+                    if (sortJob != null || intake) observedSortMenu = new ObservedMenu(authorizedServerMenu, stackKeys);
                     onMenuOpened(client, menu, containerSize(menu), afterOpen);
                     return;
                 }
@@ -1141,43 +1158,37 @@ public final class TransferAutomation {
 
     // ------------------------------------------------------------------ menu helpers
 
-    private static int containerSize(AbstractContainerMenu menu) {
+    static int containerSize(AbstractContainerMenu menu) {
         if (menu instanceof ChestMenu chest) return chest.getRowCount() * 9;
         return 0;
     }
 
-    private static TransferPlanner.View readView(AbstractContainerMenu menu, int containerSize) {
+    private TransferPlanner.View readView(AbstractContainerMenu menu, int containerSize) {
+        return readView(menu, containerSize, stackKeys);
+    }
+
+    static TransferPlanner.View readView(AbstractContainerMenu menu, int containerSize, TransferStackKeys keys) {
         var slots = new ArrayList<TransferPlanner.Stack>(containerSize + 36);
         for (int i = 0; i < containerSize + 36; i++) {
             if (i >= menu.slots.size()) { slots.add(TransferPlanner.Stack.EMPTY); continue; }
-            slots.add(plannerStack(menu.slots.get(i).getItem()));
+            slots.add(plannerStack(menu.slots.get(i).getItem(), keys));
         }
         var carried = menu.getCarried();
-        var cursor = carried == null || carried.isEmpty() ? TransferPlanner.Stack.EMPTY : plannerStack(carried);
+        var cursor = carried == null || carried.isEmpty() ? TransferPlanner.Stack.EMPTY : plannerStack(carried, keys);
         return new TransferPlanner.View(List.copyOf(slots), cursor, containerSize);
     }
 
-    /**
-     * Planner identity of a stack: the plain item id, or the item id with a marker suffix when the stack carries
-     * extra components, so modified stacks (renamed, enchanted, custom stack size) are never treated as the item.
-     */
-    private static TransferPlanner.Stack plannerStack(ItemStack stack) {
-        String id = TransferSupplyReader.itemId(stack);
-        if (id == null) return TransferPlanner.Stack.EMPTY;
-        return new TransferPlanner.Stack(TransferSupplyReader.plain(stack) ? id : id + "#component", stack.getCount());
+    static TransferPlanner.Stack plannerStack(ItemStack stack, TransferStackKeys keys) {
+        return new TransferPlanner.Stack(keys.key(stack), stack.getCount());
     }
 
     /** Inventory in vanilla menu order: 27 main inventory slots first, then the 9 hotbar slots. */
-    private static List<TransferPlanner.Stack> inventorySlots(LocalPlayer player) {
+    private List<TransferPlanner.Stack> inventorySlots(LocalPlayer player) {
         var inventory = player.getInventory();
         var list = new ArrayList<TransferPlanner.Stack>(36);
-        for (int i = 9; i < 36; i++) list.add(inventoryStack(inventory.getItem(i)));
-        for (int i = 0; i < 9; i++) list.add(inventoryStack(inventory.getItem(i)));
+        for (int i = 9; i < 36; i++) list.add(plannerStack(inventory.getItem(i), stackKeys));
+        for (int i = 0; i < 9; i++) list.add(plannerStack(inventory.getItem(i), stackKeys));
         return list;
-    }
-
-    private static TransferPlanner.Stack inventoryStack(ItemStack stack) {
-        return plannerStack(stack);
     }
 
     private static void face(LocalPlayer player, Vec3 point) {

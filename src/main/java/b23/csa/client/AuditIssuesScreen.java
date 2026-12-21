@@ -6,11 +6,10 @@ import java.util.Map;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
-final class AuditIssuesScreen extends Screen {
+final class AuditIssuesScreen extends AppearanceScreenBase {
     private static final int ROW_HEIGHT = 22;
     private final List<AuditIssues.Entry> issues;
     private final BooleanSupplier valid;
@@ -27,7 +26,7 @@ final class AuditIssuesScreen extends Screen {
         this.back = back;
     }
 
-    @Override protected void init() {
+    @Override protected void initMenu() {
         var frame = Layout.frame(width, height);
         left = frame.left() + 12;
         top = frame.top();
@@ -77,8 +76,8 @@ final class AuditIssuesScreen extends Screen {
         } else back.run();
     }
 
-    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) return true;
+    @Override protected boolean menuClick(MouseButtonEvent event, boolean doubleClick) {
+        if (super.menuClick(event, doubleClick)) return true;
         if (!valid.getAsBoolean() || selected != null || event.button() != InputConstants.MOUSE_BUTTON_LEFT
                 || event.x() < left || event.x() >= left + inner || event.y() < firstY) return false;
         double offset = event.y() - firstY;
@@ -93,9 +92,9 @@ final class AuditIssuesScreen extends Screen {
         return true;
     }
 
-    @Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    @Override protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
-        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
+        MenuTheme.centeredText(graphics, font, title, width / 2, top + 9, MenuTheme.TEXT);
         if (selected == null) {
             line(graphics, Ui.text("audit.issue_count", issues.size()), left, top + 32, inner - 114, MenuTheme.MUTED);
             if (issues.isEmpty()) line(graphics, Ui.text("audit.issues_empty"), left, firstY + 10, inner, MenuTheme.MUTED);
@@ -118,9 +117,9 @@ final class AuditIssuesScreen extends Screen {
                 label = "×" + item.getValue() + "  " + ItemCatalog.displayName(item.getKey());
             }
             line(graphics, label, left + 6, y + 6, inner - 12, MenuTheme.TEXT);
-            if (hover) graphics.setTooltipForNextFrame(Component.literal(label), mouseX, mouseY);
+            if (hover) MenuTheme.tooltip(graphics, Component.literal(label), mouseX, mouseY);
         }
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+        super.drawMenu(graphics, mouseX, mouseY, partialTick);
     }
 
     private static String position(AuditIssues.Entry entry) {
@@ -128,6 +127,6 @@ final class AuditIssuesScreen extends Screen {
     }
 
     private void line(GuiGraphicsExtractor graphics, String value, int x, int y, int maxWidth, int color) {
-        graphics.text(font, font.plainSubstrByWidth(value, maxWidth), x, y, color);
+        MenuTheme.text(graphics, font, MenuTheme.fit(font, value, maxWidth), x, y, color);
     }
 }

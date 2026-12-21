@@ -10,11 +10,10 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
-final class RegionScreen extends Screen {
+final class RegionScreen extends AppearanceScreenBase {
     private final WarehouseRegions store;
     private final CatalogStore catalog;
     private final BooleanSupplier valid;
@@ -43,7 +42,7 @@ final class RegionScreen extends Screen {
     }
 
     @Override
-    protected void init() {
+    protected void initMenu() {
         var frame = Layout.frame(width, height);
         left = frame.left() + 12;
         inner = Math.max(160, frame.width() - 24);
@@ -126,8 +125,8 @@ final class RegionScreen extends Screen {
     @Override public void onClose() { if (valid.getAsBoolean()) back.run(); else minecraft.gui.setScreen(null); }
 
     @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) return true;
+    protected boolean menuClick(MouseButtonEvent event, boolean doubleClick) {
+        if (super.menuClick(event, doubleClick)) return true;
         if (naming || event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
         int first = page * rows;
         for (int i = 0; i < rows && first + i < entries.size(); i++) {
@@ -149,15 +148,15 @@ final class RegionScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
-        graphics.centeredText(font, title, width / 2, top + 9, MenuTheme.TEXT);
+        MenuTheme.centeredText(graphics, font, title, width / 2, top + 9, MenuTheme.TEXT);
         if (naming) {
             line(graphics, status.getString(), nameInputY + 52, statusColor);
         } else {
             int createWidth = Math.min(152, inner);
             if (inner >= 330) {
-                graphics.text(font, font.plainSubstrByWidth(Ui.text("region.list_hint"), inner - createWidth - 8),
+                MenuTheme.text(graphics, font, MenuTheme.fit(font, Ui.text("region.list_hint"), inner - createWidth - 8),
                         left + createWidth + 8, top + 44, MenuTheme.MUTED);
             }
             String summary = status.getString();
@@ -169,18 +168,18 @@ final class RegionScreen extends Screen {
                 String range = entry.region().dimension() + "  " + bounds(entry.region());
                 boolean hover = mouseX >= left && mouseX < left + inner && mouseY >= y && mouseY < y + 20;
                 MenuTheme.slot(graphics, left, y, left + inner, y + 20, hover ? MenuTheme.SELECTED : MenuTheme.SLOT, hover);
-                graphics.text(font, font.plainSubstrByWidth(entry.name(), inner - 12), left + 6, y + 1, MenuTheme.TEXT);
-                graphics.text(font, font.plainSubstrByWidth(range, inner - 12), left + 6, y + 10, MenuTheme.MUTED);
+                MenuTheme.text(graphics, font, MenuTheme.fit(font, entry.name(), inner - 12), left + 6, y + 1, MenuTheme.TEXT);
+                MenuTheme.text(graphics, font, MenuTheme.fit(font, range, inner - 12), left + 6, y + 10, MenuTheme.MUTED);
                 if (hover) {
-                    graphics.setTooltipForNextFrame(Component.literal(entry.name() + " — " + range), mouseX, mouseY);
+                    MenuTheme.tooltip(graphics, Component.literal(entry.name() + " — " + range), mouseX, mouseY);
                 }
             }
         }
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+        super.drawMenu(graphics, mouseX, mouseY, partialTick);
     }
 
     private void line(GuiGraphicsExtractor graphics, String value, int y, int color) {
-        graphics.text(font, font.plainSubstrByWidth(value, inner), left, y, color);
+        MenuTheme.text(graphics, font, MenuTheme.fit(font, value, inner), left, y, color);
     }
 
     private static String bounds(WarehouseRegion region) {

@@ -3,6 +3,7 @@ package b23.csa.client;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.text.Normalizer;
 
 /** Pure search index for the item picker. */
 final class ItemIndex {
@@ -13,23 +14,36 @@ final class ItemIndex {
     static List<Entry> filter(List<Entry> entries, String rawQuery) {
         String query = normalize(rawQuery);
         if (query.isEmpty()) return List.copyOf(entries);
+        String[] terms = tokens(rawQuery);
         var result = new ArrayList<Entry>();
         for (Entry entry : entries) {
-            if (matches(entry, query)) result.add(entry);
+            // A continuous phrase ignores spaces; separate Chinese/English words may also combine.
+            if (matches(entry, query) || java.util.Arrays.stream(terms).allMatch(term -> matches(entry, term))) {
+                result.add(entry);
+            }
         }
         return result;
     }
 
     private static boolean matches(Entry entry, String query) {
-        return entry.id().toLowerCase(Locale.ROOT).contains(query)
-                || entry.en().toLowerCase(Locale.ROOT).replace(" ", "").contains(query)
-                || entry.zh().toLowerCase(Locale.ROOT).contains(query)
-                || entry.pinyin().contains(query)
-                || entry.initials().contains(query);
+        return normalize(entry.id()).contains(query)
+                || normalize(entry.en()).contains(query)
+                || normalize(entry.zh()).contains(query)
+                || normalize(entry.pinyin()).contains(query)
+                || normalize(entry.pinyin()).replace('v', 'u').contains(query.replace('v', 'u'))
+                || normalize(entry.initials()).contains(query);
+    }
+
+    private static String canonical(String value) {
+        return Normalizer.normalize(value == null ? "" : value, Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT).replace('ü', 'v').replace("u:", "v");
+    }
+
+    private static String[] tokens(String value) {
+        return canonical(value).strip().split("[\\p{javaWhitespace}\\p{Z}]+");
     }
 
     static String normalize(String value) {
-        if (value == null) return "";
-        return value.strip().toLowerCase(Locale.ROOT).replace(" ", "");
+        return canonical(value).replaceAll("[\\p{javaWhitespace}\\p{Z}]", "");
     }
 }
