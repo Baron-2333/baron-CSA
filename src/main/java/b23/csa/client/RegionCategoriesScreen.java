@@ -43,7 +43,7 @@ final class RegionCategoriesScreen extends AppearanceScreenBase {
         inner = Math.max(160, frame.width() - 24);
         top = frame.top();
         footer = frame.top() + frame.height() - 26;
-        cards = Layout.categoryCards(left, top + (Layout.compact(frame.height()) ? 70 : 76), inner, footer);
+        cards = Layout.categoryCards(left, top + (Layout.compact(frame.height()) ? 80 : 86), inner, footer);
         page = Math.min(page, pages() - 1);
         if (naming) {
             nameInputY = top + (Layout.compact(frame.height()) ? 44 : 64);
@@ -64,7 +64,7 @@ final class RegionCategoriesScreen extends AppearanceScreenBase {
             input.setResponder(value -> { name = value; confirm.active = BindingPanel.validCategory(value); });
             setInitialFocus(input);
         } else {
-            var actions = Layout.categoryActions(left, top + 38, inner, 2);
+            var actions = Layout.categoryActions(left, top + 48, inner, 2);
             button("categories.create", actions.get(0).x(), top + 38, actions.get(0).width(), () -> {
                 naming = true;
                 status = Component.empty();
@@ -174,9 +174,9 @@ final class RegionCategoriesScreen extends AppearanceScreenBase {
         } else {
             String summary = status.getString();
             String text = summary.isEmpty() ? Ui.text("categories.count", entries.size()) : summary;
-            line(graphics, text, top + (cards.y() - top == 70 ? 59 : 62), statusColor);
+            line(graphics, text, cards.y() - 11, statusColor);
             if (entries.isEmpty() && summary.isEmpty()) {
-                line(graphics, Ui.text("categories.empty"), top + 82, MenuTheme.MUTED);
+                line(graphics, Ui.text("categories.empty"), cards.y() + 6, MenuTheme.MUTED);
             }
             int first = page * cards.pageSize();
             for (int i = 0; i < cards.pageSize() && first + i < entries.size(); i++) {

@@ -75,7 +75,7 @@ final class Layout {
     static CategoryRules categoryRules(int x, int y, int width, int footer) {
         int columns = width >= 240 ? 4 : 2;
         int actionHeight = 18;
-        int first = y + 32;
+        int first = y + (footer - y < 120 ? 32 : 44);
         var actions = new ArrayList<Rect>(4);
         for (int i = 0; i < 4; i++) {
             int col = i % columns;
