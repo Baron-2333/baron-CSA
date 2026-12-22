@@ -8,6 +8,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -39,7 +40,8 @@ final class ItemPickerScreen extends AppearanceScreenBase {
         this.existing = existing;
         this.valid = valid;
         this.backToCategories = backToCategories;
-        this.all = ItemCatalog.entries();
+        this.all = ItemIndex.pickerEntries(ItemCatalog.entries(),
+                PickerSettings.showCreative(Minecraft.getInstance().gameDirectory.toPath()));
         this.filtered = all;
     }
 

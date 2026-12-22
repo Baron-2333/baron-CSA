@@ -18,7 +18,8 @@ public final class LayoutTest {
             int titleBottom = Layout.settingsTitleY(8) + (9 * scale + 99) / 100;
             var first = Layout.settingsAction(84, 8, 224, 0);
             check(first.y() >= titleBottom + 4, "Settings title needs a gap above the first button");
-            var buttons = List.of(first, Layout.settingsAction(84, 8, 224, 1), Layout.settingsAction(84, 8, 224, 2));
+            var buttons = List.of(first, Layout.settingsAction(84, 8, 224, 1), Layout.settingsAction(84, 8, 224, 2),
+                    Layout.settingsAction(84, 8, 224, 3));
             disjoint(buttons);
             check(buttons.getLast().bottom() < 126, "Settings actions remain above the narrow footer");
         }

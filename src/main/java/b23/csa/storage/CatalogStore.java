@@ -98,6 +98,23 @@ public final class CatalogStore {
         return existed;
     }
 
+    /** Renames a category while preserving its ordered item rules and bound containers. */
+    public boolean renameCategory(String region, String oldName, String newName) throws IOException {
+        Key source = key(region, oldName);
+        Key target = key(region, newName);
+        if (source.equals(target)) return false;
+        var entries = read();
+        if (!entries.containsKey(source) || entries.containsKey(target)) return false;
+        var bindings = readChests();
+        List<String> current = entries.remove(source);
+        entries.put(target, current);
+        List<ChestEntry> currentChests = bindings.remove(source);
+        if (currentChests != null) bindings.put(target, currentChests);
+        write(entries);
+        if (currentChests != null) writeChests(bindings);
+        return true;
+    }
+
     /** Adds item ids in order, skipping duplicates. Returns how many were newly added. */
     public int addItems(String region, String category, Collection<String> itemIds) throws IOException {
         Key key = key(region, category);

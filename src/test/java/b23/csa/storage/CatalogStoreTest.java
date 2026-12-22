@@ -134,6 +134,7 @@ public final class CatalogStoreTest {
         check(reopened.categories("仓库一").isEmpty() && reopened.chests("仓库一", "木板").isEmpty()
                 && reopened.categories("仓库二").size() == 1, "Other regions stay intact");
         deleteCategoryRegression(root.resolve("delete-category"));
+        renameCategoryRegression(root.resolve("rename-category"));
         removeItemsRegression(root.resolve("remove-items"));
         mixedStorageRegression(root.resolve("mixed"));
         mixedConflictRegression(root.resolve("mixed-conflicts"));
@@ -160,6 +161,24 @@ public final class CatalogStoreTest {
                 && reopened.outputChest("A").orElseThrow().equals(output), "Delete preserves other warehouses and ports");
         check(!reopened.deleteCategory("A", "wood"), "Repeat deletion is a no-op");
         check(reopened.createCategory("A", "wood") && reopened.items("A", "wood").isEmpty(), "Deleted name can be recreated empty");
+    }
+
+    private static void renameCategoryRegression(Path root) throws Exception {
+        var store = new CatalogStore(root);
+        store.createCategory("A", "old");
+        store.createCategory("A", "taken");
+        store.addItems("A", "old", List.of("minecraft:oak_log", "minecraft:birch_log"));
+        var chest = new CatalogStore.BoundChest(new ChestKey("minecraft:overworld", 8, 64, 8), "double_chest");
+        store.addChests("A", "old", List.of(chest));
+        check(!store.renameCategory("A", "old", "taken"), "Rename rejects a duplicate category");
+        check(store.renameCategory("A", "old", "new"), "Rename accepts a new category name");
+        var reopened = new CatalogStore(root);
+        check(reopened.items("A", "new").equals(List.of("minecraft:oak_log", "minecraft:birch_log"))
+                && reopened.items("A", "old").isEmpty(), "Rename preserves item rules and removes old key");
+        check(reopened.chests("A", "new").equals(List.of(chest)) && reopened.chests("A", "old").isEmpty(),
+                "Rename preserves category chest bindings");
+        check(reopened.categories("A").stream().anyMatch(c -> c.name().equals("taken")),
+                "Rename preserves unrelated categories");
     }
 
     private static void removeItemsRegression(Path root) throws Exception {

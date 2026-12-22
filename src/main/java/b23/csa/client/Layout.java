@@ -170,7 +170,7 @@ final class Layout {
     }
 
     static Rect settingsAction(int x, int y, int width, int index) {
-        return new Rect(x, y + 28 + 26 * index, Math.min(width, 170), 20);
+        return new Rect(x, y + 28 + 21 * index, Math.min(width, 170), 18);
     }
 
     static boolean compact(int frameHeight) { return frameHeight < 160; }

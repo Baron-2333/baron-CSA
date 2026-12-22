@@ -165,8 +165,10 @@ final class RegionCategoriesScreen extends AppearanceScreenBase {
     @Override
     protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
-        MenuTheme.centeredText(graphics, font, title, width / 2, top + 9, MenuTheme.TEXT);
-        line(graphics, Ui.text("categories.region", region), top + 24, MenuTheme.MUTED);
+        SmoothLabels.draw(graphics, title.getString(), left, top + 6, inner, 17,
+                MenuTheme.ink(MenuTheme.TEXT), false, 1.25f * MenuTheme.textScale());
+        SmoothLabels.draw(graphics, Ui.text("categories.region", region), left, top + 22, inner, 15,
+                MenuTheme.ink(MenuTheme.MUTED), false, 1.15f * MenuTheme.textScale());
         if (naming) {
             line(graphics, status.getString(), nameInputY + 52, statusColor);
         } else {

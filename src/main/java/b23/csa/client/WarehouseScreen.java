@@ -62,8 +62,25 @@ final class WarehouseScreen extends AppearanceScreenBase {
     private long orderCheck;
     private Map<String, Long> orderAvailability = Map.of();
     private String stockQuery = "";
-    private boolean stockCountDescending;
+    private Boolean stockCountDescending;
     private EditBox stockSearch;
+
+    private boolean stockCountDescending() {
+        if (stockCountDescending == null) {
+            stockCountDescending = StockSortPreference.load(minecraft.gameDirectory.toPath()
+                    .resolve("config/b23-csa/stock.properties"));
+        }
+        return stockCountDescending;
+    }
+
+    private void saveStockSortPreference() {
+        try {
+            StockSortPreference.save(minecraft.gameDirectory.toPath().resolve("config/b23-csa/stock.properties"),
+                    stockCountDescending());
+        } catch (IOException failure) {
+            log("Could not save stock sort preference", failure);
+        }
+    }
     private Button stockSort, stockPrevious, stockNext;
 
     WarehouseScreen(WarehouseRegions store, CatalogStore catalog, BooleanSupplier valid, String selected) {
@@ -115,6 +132,19 @@ final class WarehouseScreen extends AppearanceScreenBase {
                     new AuditIssuesScreen(ChestAudit.issues(minecraft), valid, () -> reopen(Tab.SETTINGS))));
             button(Ui.tr("audit.settings"), Layout.settingsAction(bodyX, y, bodyW, 2), () -> minecraft.gui.setScreen(
                     new AuditNoticeScreen(AuditNoticeHud.settings(minecraft), valid, () -> reopen(Tab.SETTINGS))));
+            var gameDirectory = minecraft.gameDirectory.toPath();
+            button(creativeLabel(PickerSettings.showCreative(gameDirectory)),
+                    Layout.settingsAction(bodyX, y, bodyW, 3), source -> {
+                        try {
+                            boolean showCreative = !PickerSettings.showCreative(gameDirectory);
+                            PickerSettings.save(gameDirectory, showCreative);
+                            source.setMessage(creativeLabel(showCreative));
+                            status = "";
+                        } catch (IOException failure) {
+                            status = Ui.text("picker.creative_save_error");
+                            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not save item picker settings", failure);
+                        }
+                    }).setTooltip(net.minecraft.client.gui.components.Tooltip.create(Ui.tr("picker.creative_hint")));
             return;
         }
         if (tab == Tab.STOCK && (selected == null || readFailed)) addScanButton();
@@ -163,12 +193,20 @@ final class WarehouseScreen extends AppearanceScreenBase {
         return button(text, bx, by, bw, 20, action);
     }
 
+    private static Component creativeLabel(boolean showCreative) {
+        return Ui.tr(showCreative ? "picker.creative_on" : "picker.creative_off");
+    }
+
     private Button button(Component text, int bx, int by, int bw, int bh, Runnable action) {
+        return button(text, new Layout.Rect(bx, by, bw, bh), ignored -> action.run());
+    }
+
+    private Button button(Component text, Layout.Rect bounds, java.util.function.Consumer<Button> action) {
         return addRenderableWidget(MenuTheme.button(text, source -> {
             if (minecraft.gui.screen() != this || !children().contains(source)) return;
-            if (valid.getAsBoolean()) action.run();
+            if (valid.getAsBoolean()) action.accept(source);
             else minecraft.gui.setScreen(null);
-        }).bounds(bx, by, bw, bh).build());
+        }).bounds(bounds.x(), bounds.y(), bounds.width(), bounds.height()).build());
     }
 
     private int sidebarTabStep() { return tab == Tab.STOCK && Layout.compact(h) ? 20 : 26; }
@@ -186,7 +224,8 @@ final class WarehouseScreen extends AppearanceScreenBase {
         search.setValue(stockQuery);
         stockSearch = addRenderableWidget(search);
         stockSort = button(stockSortLabel(), toolbar.sort(), () -> {
-            stockCountDescending = !stockCountDescending;
+            stockCountDescending = !stockCountDescending();
+            saveStockSortPreference();
             stockSort.setMessage(stockSortLabel());
             updateVisibleInventory();
             resetStockPage();
@@ -202,7 +241,7 @@ final class WarehouseScreen extends AppearanceScreenBase {
     }
 
     private Component stockSortLabel() {
-        return Ui.tr(stockCountDescending ? "stock.sort_count" : "stock.sort_name");
+        return Ui.tr(stockCountDescending() ? "stock.sort_count" : "stock.sort_name");
     }
 
     private void resetStockPage() {
@@ -570,7 +609,7 @@ final class WarehouseScreen extends AppearanceScreenBase {
 
     private void updateVisibleInventory() {
         var visible = areaScan != null ? areaScan.visibleTotals() : stock == null ? Map.<String, Long>of() : stock.totals();
-        inventory = WarehouseItemView.inventory(visible, ItemCatalog.entries(), stockQuery, stockCountDescending,
+        inventory = WarehouseItemView.inventory(visible, ItemCatalog.entries(), stockQuery, stockCountDescending(),
                 L10n.chinese(Ui.locale()));
     }
 
@@ -755,6 +794,9 @@ final class WarehouseScreen extends AppearanceScreenBase {
                 line(g, Ui.text(tab.key), bodyX + 9, y + 7, orderLayout.stockWidth() - 14, MenuTheme.BRASS);
             }
         } else line(g, Ui.text(tab.key), bodyX, tab == Tab.SETTINGS ? Layout.settingsTitleY(y) : y + 10, bodyW, MenuTheme.TEXT);
+        if (tab == Tab.SETTINGS && !status.isEmpty()) {
+            line(g, status, bodyX, Layout.settingsAction(bodyX, y, bodyW, 3).bottom() + 5, bodyW, MenuTheme.ERROR);
+        }
         if (tab != Tab.SETTINGS) {
             if (readFailed) line(g, Ui.text("categories.read_error"), bodyX, y + (tab == Tab.STOCK ? 47 : 30), bodyW, MenuTheme.ERROR);
             else if (selected == null) {

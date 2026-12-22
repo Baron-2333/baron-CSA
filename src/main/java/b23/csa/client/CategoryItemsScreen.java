@@ -7,13 +7,14 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
 
 final class CategoryItemsScreen extends AppearanceScreenBase {
     private static final int CELL_HEIGHT = 22;
     private final CatalogStore catalog;
     private final String region;
-    private final String category;
+    private String category;
     private final BooleanSupplier valid;
     private final Runnable back;
     private final WarehouseItemView.Removal removal = new WarehouseItemView.Removal();
@@ -23,6 +24,9 @@ final class CategoryItemsScreen extends AppearanceScreenBase {
     private int statusColor;
     private int page, cols, pageSize, cellW, left, top, inner, footer, gridTop;
     private boolean readFailed;
+    private boolean renaming;
+    private EditBox renameInput;
+    private Button renameSave;
 
     CategoryItemsScreen(CatalogStore catalog, String region, String category, BooleanSupplier valid, Runnable back,
                         Component status, int statusColor) {
@@ -51,6 +55,18 @@ final class CategoryItemsScreen extends AppearanceScreenBase {
         pageSize = cols * layout.rows();
         var visiblePage = WarehouseItemView.rulePage(items, page, pageSize);
         page = visiblePage.number();
+        if (renaming) {
+            var input = MenuTheme.editBox(font, left, top + 4, Math.max(80, inner - 112), 18, Ui.tr("categories.name"));
+            input.setMaxLength(64); input.setHint(Ui.tr("categories.name")); input.setValue(renameInput == null ? category : renameInput.getValue());
+            renameInput = addRenderableWidget(input);
+            int right = left + inner - 108;
+            renameSave = button(Ui.tr("items.rename_confirm"), new Layout.Rect(right, top + 4, 52, 18), this::renameCategory);
+            button(Ui.tr("items.rename_cancel"), new Layout.Rect(right + 56, top + 4, 52, 18), () -> { renaming = false; renameInput = null; renameSave = null; rebuildWidgets(); });
+            input.setResponder(value -> { if (renameSave != null) renameSave.active = BindingPanel.validCategory(value); });
+            renameSave.active = BindingPanel.validCategory(input.getValue()); setInitialFocus(input);
+        } else {
+            button(Ui.tr("items.rename"), new Layout.Rect(left + inner - 90, top + 4, 90, 18), () -> { renaming = true; status = Component.empty(); statusColor = MenuTheme.MUTED; rebuildWidgets(); });
+        }
         button(Ui.tr("items.add"), layout.actions().get(0), this::pickItems).active = !readFailed;
         button(Ui.tr("items.add_chests"), layout.actions().get(1), this::pickChests).active = !readFailed;
         button(Ui.tr("items.view_chests", chests.size()), layout.actions().get(2), this::viewChests);
@@ -142,6 +158,24 @@ final class CategoryItemsScreen extends AppearanceScreenBase {
         }
     }
 
+    private void renameCategory() {
+        if (!valid.getAsBoolean() || readFailed || renameInput == null) return;
+        String value = renameInput.getValue().strip();
+        if (!BindingPanel.validCategory(value)) return;
+        try {
+            if (!catalog.renameCategory(region, category, value)) {
+                status = Ui.tr("categories.duplicate"); statusColor = MenuTheme.ERROR; return;
+            }
+            category = value;
+            renaming = false; renameInput = null; renameSave = null;
+            removal.clear(); page = 0; status = Ui.tr("categories.created", value); statusColor = MenuTheme.SUCCESS;
+            reload(); rebuildWidgets();
+        } catch (IOException | IllegalArgumentException failure) {
+            System.getLogger("B23-CSA").log(System.Logger.Level.WARNING, "Could not rename category", failure);
+            status = Ui.tr("categories.write_error"); statusColor = MenuTheme.ERROR;
+        }
+    }
+
     private void pickItems() {
         minecraft.gui.setScreen(new ItemPickerScreen(catalog, region, category, new HashSet<>(items), valid, back));
     }
@@ -161,8 +195,10 @@ final class CategoryItemsScreen extends AppearanceScreenBase {
 
     @Override protected void drawMenu(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         MenuTheme.panel(graphics, left - 12, top, left + inner + 12, footer + 26);
-        MenuTheme.centeredText(graphics, font, title, width / 2, top + 8, MenuTheme.TEXT);
-        line(graphics, Ui.text("categories.region", region), top + 20, MenuTheme.MUTED);
+        SmoothLabels.draw(graphics, Ui.text("items.title", category), left, top + 5,
+                Math.max(1, inner - 100), 16, MenuTheme.ink(MenuTheme.TEXT), false, 1.25f * MenuTheme.textScale());
+        SmoothLabels.draw(graphics, Ui.text("categories.region", region), left, top + 21,
+                inner, 15, MenuTheme.ink(MenuTheme.MUTED), false, 1.15f * MenuTheme.textScale());
         String summary = status.getString();
         line(graphics, summary.isEmpty() ? (items.isEmpty() ? Ui.text("items.empty") : Ui.text("items.count", items.size()))
                 : summary, gridTop - 11, statusColor);
